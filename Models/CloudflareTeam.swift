@@ -14,9 +14,24 @@ struct Team: Codable, Identifiable, Equatable {
     
     let scheduled_for_deletion_at: String?
     let members_scheduled_for_deletion_at: String?
+    let live_tracking_visibility: String?
 
     var hasMyManagerShare: Bool {
         (my_has_manager_share ?? 0) == 1
+    }
+
+    var liveTrackingVisibility: LiveTrackingVisibility {
+        LiveTrackingVisibility(rawValue: live_tracking_visibility ?? "") ?? .staffOnly
+    }
+
+    func canViewLiveTracking(role: String?) -> Bool {
+        guard !isSuspended else { return false }
+        guard SubscriptionPlan.parse(plan).hasLiveTracking else { return false }
+        guard let role, !role.isEmpty, role != "pending" else { return false }
+        if role == "owner" || role == "admin" || role == "manager" {
+            return true
+        }
+        return liveTrackingVisibility == .allMembers
     }
 
     var webDashboardPathKey: String {

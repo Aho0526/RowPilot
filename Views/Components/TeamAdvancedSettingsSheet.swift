@@ -43,6 +43,7 @@ struct TeamAdvancedSettingsSheet: View {
                             teamBasicSection(team: team)
                             inviteCodeSection(team: team)
                             membersManagementSection(team: team)
+                            liveTrackingSettingsSection(team: team)
                             webDashboardSection(team: team)
 
                             if isOwner {
@@ -295,6 +296,54 @@ struct TeamAdvancedSettingsSheet: View {
             .glassCardStyle(glowColor: Theme.secondaryAccent, opacity: 0.06, cornerRadius: 18)
         }
         .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func liveTrackingSettingsSection(team: Team) -> some View {
+        let effectivePlan = TeamDisplayHelper.effectivePlan(for: team, members: viewModel.members)
+        if !team.isSuspended && SubscriptionPlan.parse(effectivePlan).hasLiveTracking {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    Image(systemName: "dot.radiowaves.left.and.right")
+                        .foregroundColor(.green)
+                    Text("ライブ位置監視の閲覧権限")
+                        .font(.headline)
+                        .foregroundColor(.white)
+                    Spacer()
+                    Text("MAX")
+                        .font(.caption2.weight(.bold))
+                        .foregroundColor(.green)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.green.opacity(0.18))
+                        .clipShape(Capsule())
+                }
+
+                Text(team.liveTrackingVisibility.descriptionText)
+                    .font(.caption)
+                    .foregroundColor(.white.opacity(0.7))
+
+                Picker("閲覧範囲", selection: Binding(
+                    get: { team.liveTrackingVisibility },
+                    set: { newVisibility in
+                        guard newVisibility != team.liveTrackingVisibility else { return }
+                        Task {
+                            let ok = await viewModel.updateLiveTrackingVisibility(teamID: team.id, visibility: newVisibility)
+                            if ok {
+                                copyWithToast(newVisibility.displayTitle, message: "閲覧権限を更新しました")
+                            }
+                        }
+                    }
+                )) {
+                    Text("指導者・管理者のみ").tag(LiveTrackingVisibility.staffOnly)
+                    Text("チーム全員").tag(LiveTrackingVisibility.allMembers)
+                }
+                .pickerStyle(.segmented)
+                .disabled(!isAdminOrOwner)
+            }
+            .padding()
+            .glassCardStyle(glowColor: .green, opacity: 0.06, cornerRadius: 18)
+        }
     }
 
     private func webDashboardSection(team: Team) -> some View {

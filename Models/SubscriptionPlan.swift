@@ -69,7 +69,7 @@ enum SubscriptionPlan: String, Codable, CaseIterable, Identifiable {
         case .team:
             return ["メンバー管理 (最大30名)", "「マネージャープラン」を1名に共有", "チーム内データ集約"]
         case .max:
-            return ["【顧問・管理者向け最上位】", "メンバー管理 (最大100名)", "「マネージャープラン」を3名に共有", "管理者を最大3名指定", "レースビュー (エルゴ競走モード)", "練習ログのCSVエクスポート"]
+            return ["【顧問・管理者向け最上位】", "メンバー管理 (最大100名)", "「マネージャープラン」を3名に共有", "管理者を最大3名指定", "RowMode ライブ位置・状況共有", "レースビュー (エルゴ競走モード)", "練習ログのCSVエクスポート"]
         }
     }
 
@@ -141,6 +141,11 @@ enum SubscriptionPlan: String, Codable, CaseIterable, Identifiable {
 
     /// MAXプラン以上でCSV形式出力を解放
     var hasCSVExport: Bool {
+        return isAtLeast(.max)
+    }
+
+    /// MAXプラン以上で RowMode ライブ位置・状況共有を解放
+    var hasLiveTracking: Bool {
         return isAtLeast(.max)
     }
 

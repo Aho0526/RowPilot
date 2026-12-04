@@ -634,6 +634,36 @@ struct SettingView: View {
                         Text("オンにすると、ワークアウト保存時に所属しているチームに自動で記録が共有されます。".localized)
                             .font(.caption)
                             .foregroundColor(Theme.textSecondary)
+
+                        if let myTeam = teamViewModel.myTeam,
+                           !myTeam.isSuspended,
+                           SubscriptionPlan.parse(TeamDisplayHelper.effectivePlan(for: myTeam, members: teamViewModel.members)).hasLiveTracking {
+                            Divider().background(Theme.textSecondary.opacity(0.3))
+                            SettingsToggleRow(
+                                title: "RowMode ライブ位置共有 (MAX)",
+                                isOn: $settingsManager.settings.liveTrackingEnabled
+                            )
+                            Text("オンにすると、RowMode 計測中の現在地・レート・ペース・心拍数を所属チームのライブマップへリアルタイム送信します。終了時に位置データはサーバーから削除されます。")
+                                .font(.caption)
+                                .foregroundColor(Theme.textSecondary)
+
+                            if settingsManager.settings.liveTrackingEnabled {
+                                HStack {
+                                    Text("更新間隔")
+                                        .foregroundColor(Theme.textMain)
+                                    Spacer()
+                                    Picker("更新間隔", selection: $settingsManager.settings.liveTrackingIntervalSec) {
+                                        Text("5秒").tag(5)
+                                        Text("10秒").tag(10)
+                                    }
+                                    .pickerStyle(.segmented)
+                                    .frame(width: 140)
+                                }
+                                Text("バッテリー消費を抑えたい場合は 10秒 を選択してください。停止中・一時停止中は自動で 15秒 間隔になります。")
+                                    .font(.caption)
+                                    .foregroundColor(Theme.textSecondary)
+                            }
+                        }
                     }
                 }
             }
@@ -862,8 +892,8 @@ struct SettingView: View {
                 }
                 // バージョン行: 5回タップで開発者モードトグル
                 VStack(spacing: 2) {
-                    Text("Launch Version 1.0.1 (Build 3)")
-                    Text("Build in Nov 15")
+                    Text("Launch Version 1.0.2 (Build 1)")
+                    Text("Build in Dec 4")
                     if devMode.isEnabled {
                         HStack(spacing: 4) {
                             Image(systemName: "hammer.fill")

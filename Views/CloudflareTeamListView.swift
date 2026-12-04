@@ -432,6 +432,7 @@ struct CloudflareTeamListView: View {
             }
 
             teamSummaryCard(team: team)
+            liveTrackingBannerCard(team: team)
             teamToolsGridCard
             batchUploadCard(team: team)
             recordFeedSection
@@ -694,6 +695,90 @@ struct CloudflareTeamListView: View {
     }
 
     // MARK: - Team Tools Hub Card
+
+    @ViewBuilder
+    private func liveTrackingBannerCard(team: Team) -> some View {
+        let effectivePlan = TeamDisplayHelper.effectivePlan(for: team, members: viewModel.members)
+        let isMaxActive = !team.isSuspended && SubscriptionPlan.parse(effectivePlan).hasLiveTracking
+        let canView = isMaxActive && team.canViewLiveTracking(role: viewModel.myRole)
+
+        if canView {
+            NavigationLink(destination: TeamLiveTrackingMapView(team: team)) {
+                HStack(spacing: 12) {
+                    ZStack {
+                        Circle()
+                            .fill(Color.green.opacity(0.18))
+                            .frame(width: 42, height: 42)
+                        Image(systemName: "dot.radiowaves.left.and.right")
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundColor(.green)
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text("チーム内の艇を監視する")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundColor(.white)
+                            Text("MAX")
+                                .font(.caption2.weight(.black))
+                                .foregroundColor(.green)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.green.opacity(0.18))
+                                .clipShape(Capsule())
+                        }
+                        Text("RowMode 計測中の現在地・レート・ペースをマップで確認")
+                            .font(.caption)
+                            .foregroundColor(.white.opacity(0.7))
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(.white.opacity(0.5))
+                }
+                .padding()
+                .glassCardStyle(glowColor: .green, opacity: 0.08, cornerRadius: 18)
+            }
+            .buttonStyle(.plain)
+        } else if isMaxActive {
+            HStack(spacing: 12) {
+                Image(systemName: "lock.fill")
+                    .foregroundColor(.white.opacity(0.5))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("ライブ位置監視（指導者・管理者限定）")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(.white.opacity(0.85))
+                    Text("閲覧は指導者・管理者のみ許可されています。設定から自分の位置共有をオンにできます。")
+                        .font(.caption2)
+                        .foregroundColor(.white.opacity(0.6))
+                }
+                Spacer()
+            }
+            .padding()
+            .glassCardStyle(glowColor: Theme.accent, opacity: 0.04, cornerRadius: 16)
+        } else if !team.isSuspended {
+            Button(action: { showSubscriptionSheet = true }) {
+                HStack(spacing: 12) {
+                    Image(systemName: "dot.radiowaves.left.and.right")
+                        .foregroundColor(.yellow)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("チーム内の艇をリアルタイム監視 (MAX 限定)")
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(.white)
+                        Text("MAX プランにアップグレードすると RowMode 中の位置と指標をマップで監視できます")
+                            .font(.caption2)
+                            .foregroundColor(.white.opacity(0.65))
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundColor(.white.opacity(0.4))
+                }
+                .padding()
+                .glassCardStyle(glowColor: .yellow, opacity: 0.05, cornerRadius: 16)
+            }
+            .buttonStyle(.plain)
+        }
+    }
 
     private var teamToolsGridCard: some View {
         HStack(spacing: 10) {

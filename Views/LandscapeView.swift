@@ -28,6 +28,7 @@ struct LandscapeView: View {
     @State private var showSOSOverlay = false
     @State private var showingRowModeSettings = false
     @State private var showingHRSensorSheet = false
+    @State private var showingLiveSharingAlert = false
     @State private var wasRecordingBeforeSaveAlert = false
     
     // UIスロット設定の保存 (UserDefaults / AppStorage)
@@ -128,10 +129,34 @@ struct LandscapeView: View {
                         // 左右の要素 (Time, GPS, Battery)
                         HStack(spacing: 0) {
                             // 現在時刻（左詰め）
-                            Text(currentTime)
-                                .font(.system(size: 18, weight: .medium, design: .monospaced))
-                                .foregroundColor(Theme.textMain)
-                                .padding(.leading, 16)
+                            HStack(spacing: 10) {
+                                Text(currentTime)
+                                    .font(.system(size: 18, weight: .medium, design: .monospaced))
+                                    .foregroundColor(Theme.textMain)
+
+                                if app.liveTrackingManager.isSharingActive {
+                                    Button(action: { showingLiveSharingAlert = true }) {
+                                        HStack(spacing: 4) {
+                                            Circle()
+                                                .fill(app.liveTrackingManager.lastSendSucceeded ? Color.green : Color.orange)
+                                                .frame(width: 7, height: 7)
+                                            Text("LIVE")
+                                                .font(.system(size: 12, weight: .bold))
+                                                .foregroundColor(app.liveTrackingManager.lastSendSucceeded ? .green : .orange)
+                                        }
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .background(Theme.cardBackground)
+                                        .cornerRadius(12)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 12)
+                                                .stroke((app.liveTrackingManager.lastSendSucceeded ? Color.green : Color.orange).opacity(0.45), lineWidth: 1)
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.leading, 16)
                             
                             Spacer()
                             
@@ -403,6 +428,21 @@ struct LandscapeView: View {
             Button(LocalizationManager.shared.language == .japanese ? "キャンセル" : "Cancel", role: .cancel) {}
         } message: {
             Text(LocalizationManager.shared.language == .japanese ? "緊急連絡先または使用者氏名が設定されていません。今すぐ入力しますか？" : "Emergency contact or user name is not configured. Would you like to enter it now?")
+        }
+        .alert("ライブ位置共有中", isPresented: $showingLiveSharingAlert) {
+            Button("このセッションの共有を停止", role: .destructive) {
+                app.liveTrackingManager.stopSharingForCurrentSession(alsoDisableSetting: false)
+            }
+            Button("共有設定をオフにして停止", role: .destructive) {
+                app.liveTrackingManager.stopSharingForCurrentSession(alsoDisableSetting: true)
+            }
+            Button("閉じる", role: .cancel) {}
+        } message: {
+            Text(
+                app.liveTrackingManager.lastSendSucceeded
+                    ? "現在、位置情報と計測データをチームのライブマップへ送信しています。"
+                    : "現在、ライブ位置共有が有効ですが直近の送信に失敗しました。電波回復後に自動で再開します。"
+            )
         }
     }
 

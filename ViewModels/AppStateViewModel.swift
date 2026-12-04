@@ -25,6 +25,7 @@ class AppViewModel: ObservableObject {
     let recordManager = RecordManager()
     let tideManager = TideManager()
     let weatherManager = WeatherManager()
+    let liveTrackingManager = LiveTrackingManager()
     
     // 共有 BLE マネージャー
     let ergManager = RowErgManager()
@@ -130,6 +131,12 @@ class AppViewModel: ObservableObject {
             }
             .store(in: &cancellables)
 
+        liveTrackingManager.objectWillChange
+            .sink { [weak self] _ in
+                self?.objectWillChange.send()
+            }
+            .store(in: &cancellables)
+
         motionManager.onYawRateUpdated = { [weak self] yawRateDegPerSec, timestamp in
             Task { @MainActor [weak self] in
                 guard let self = self, self.isRecording else { return }
@@ -225,6 +232,9 @@ class AppViewModel: ObservableObject {
             motionManager.startMonitoring()
         }
         locationManager.startTracking()
+        liveTrackingManager.beginSession(startedAt: now) { [weak self] sessionId, startedAt, status in
+            self?.buildLiveSessionPayload(sessionId: sessionId, startedAt: startedAt, status: status)
+        }
         
         sessionTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
@@ -253,18 +263,21 @@ class AppViewModel: ObservableObject {
         isRecording = false
         motionManager.stopMonitoring()
         locationManager.stopTracking()
+        liveTrackingManager.setPaused(true)
         sessionTimer?.invalidate()
         sessionTimer = nil
     }
     
     func endSession() {
         stopSession()
+        liveTrackingManager.endSession()
         isSessionActive = false
         isRecording = false
     }
     
     func resetSession() {
         stopSession()
+        liveTrackingManager.endSession()
         isSessionActive = false
         isRecording = false
         elapsedTime = 0
@@ -290,6 +303,7 @@ class AppViewModel: ObservableObject {
         currentSegmentStartTime = Date()
         motionManager.startMonitoring()
         locationManager.resumeTracking()
+        liveTrackingManager.setPaused(false)
         
         sessionTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
@@ -386,6 +400,42 @@ class AppViewModel: ObservableObject {
         return LocationData(
             latitude: location.coordinate.latitude,
             longitude: location.coordinate.longitude
+        )
+    }
+
+    private func buildLiveSessionPayload(sessionId: String, startedAt: Date, status: String) -> LiveRowSessionPayload? {
+        guard let location = locationManager.previousLocation else { return nil }
+        let speedKmh = locationManager.currentSpeed
+        let speedMps = speedKmh / LocationConstants.metersPerSecondToKmPerHour
+        let paceSec: Double?
+        if speedMps >= LocationConstants.minDisplaySpeedMps && speedMps <= LocationConstants.maxDisplaySpeedMps {
+            let p = LocationConstants.paceReferenceDistance / speedMps
+            paceSec = p.isFinite ? p : nil
+        } else {
+            paceSec = nil
+        }
+
+        let hr = HeartRateSensorManager.shared.heartRate
+        let validHR = (20...250).contains(hr) ? hr : nil
+        let batteryRaw = UIDevice.current.batteryLevel
+        let batteryLevel: Double? = (batteryRaw >= 0 && batteryRaw <= 1) ? Double(batteryRaw) : nil
+
+        return LiveRowSessionPayload(
+            session_id: sessionId,
+            status: status,
+            latitude: location.coordinate.latitude,
+            longitude: location.coordinate.longitude,
+            altitude: location.verticalAccuracy >= 0 ? location.altitude : nil,
+            course: location.course >= 0 ? location.course : nil,
+            horizontal_accuracy: location.horizontalAccuracy >= 0 ? location.horizontalAccuracy : nil,
+            speed_kmh: speedKmh >= 0 ? speedKmh : nil,
+            pace_500m_sec: paceSec,
+            spm: max(0, motionManager.spm),
+            distance_m: max(0, locationManager.totalDistance),
+            elapsed_sec: max(0, elapsedTime),
+            heart_rate: validHR,
+            battery_level: batteryLevel,
+            started_at: LiveTrackingManager.formatISO8601(startedAt)
         )
     }
     

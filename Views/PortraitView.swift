@@ -24,6 +24,7 @@ struct PortraitView: View {
     @ObservedObject private var hrSensorManager = HeartRateSensorManager.shared
     @State private var showingRowModeSettings = false
     @State private var showingHRSensorSheet = false
+    @State private var showingLiveSharingAlert = false
     @State private var wasRecordingBeforeSaveAlert = false
 
     // UIスロット設定の保存 (UserDefaults / AppStorage)
@@ -206,6 +207,28 @@ struct PortraitView: View {
                                 )
                             }
                             .buttonStyle(.plain)
+
+                            if app.liveTrackingManager.isSharingActive {
+                                Button(action: { showingLiveSharingAlert = true }) {
+                                    HStack(spacing: 5) {
+                                        Circle()
+                                            .fill(app.liveTrackingManager.lastSendSucceeded ? Color.green : Color.orange)
+                                            .frame(width: 7, height: 7)
+                                        Text("LIVE")
+                                            .font(.caption).bold()
+                                            .foregroundColor(app.liveTrackingManager.lastSendSucceeded ? .green : .orange)
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 12)
+                                    .background(Theme.cardBackground)
+                                    .cornerRadius(20)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 20)
+                                            .stroke((app.liveTrackingManager.lastSendSucceeded ? Color.green : Color.orange).opacity(0.45), lineWidth: 1)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
                         .padding(.leading, 16)
                         .padding(.top, 16)
@@ -467,6 +490,25 @@ struct PortraitView: View {
                         .tint(Theme.accent)
                         .padding(.horizontal)
 
+                        if app.liveTrackingManager.isTeamEligibleForLiveTracking {
+                            Divider()
+                                .background(Color.white.opacity(0.2))
+                                .padding(.horizontal)
+
+                            Toggle(isOn: $settingsManager.settings.liveTrackingEnabled) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("チームへライブ位置共有")
+                                        .font(.subheadline)
+                                        .foregroundColor(Theme.textMain)
+                                    Text("計測中の位置とレートをチームに共有")
+                                        .font(.caption2)
+                                        .foregroundColor(Theme.textSecondary)
+                                }
+                            }
+                            .tint(.green)
+                            .padding(.horizontal)
+                        }
+
                         Button(action: {
                             withAnimation { showingRowModeSettings = false }
                         }) {
@@ -533,6 +575,21 @@ struct PortraitView: View {
         }
         .sheet(isPresented: $showingHRSensorSheet) {
             HeartRateSensorSheet()
+        }
+        .alert("ライブ位置共有中", isPresented: $showingLiveSharingAlert) {
+            Button("このセッションの共有を停止", role: .destructive) {
+                app.liveTrackingManager.stopSharingForCurrentSession(alsoDisableSetting: false)
+            }
+            Button("共有設定をオフにして停止", role: .destructive) {
+                app.liveTrackingManager.stopSharingForCurrentSession(alsoDisableSetting: true)
+            }
+            Button("閉じる", role: .cancel) {}
+        } message: {
+            Text(
+                app.liveTrackingManager.lastSendSucceeded
+                    ? "現在、位置情報と計測データをチームのライブマップへ送信しています。"
+                    : "現在、ライブ位置共有が有効ですが直近の送信に失敗しました。電波回復後に自動で再開します。"
+            )
         }
     }
     

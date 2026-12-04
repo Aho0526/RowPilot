@@ -89,6 +89,24 @@ struct UserSettings: Codable {
     // チーム設定
     var autoUploadToTeam: Bool
 
+    // MAXプラン向け RowMode ライブ位置共有設定
+    private var _liveTrackingEnabled: Bool?
+    var liveTrackingEnabled: Bool {
+        get { _liveTrackingEnabled ?? false }
+        set { _liveTrackingEnabled = newValue }
+    }
+
+    private var _liveTrackingIntervalSec: Int?
+    var liveTrackingIntervalSec: Int {
+        get {
+            let val = _liveTrackingIntervalSec ?? 5
+            return val == 10 ? 10 : 5
+        }
+        set {
+            _liveTrackingIntervalSec = (newValue == 10) ? 10 : 5
+        }
+    }
+
     init(
         soundEnabled: Bool = false,
         voiceFeedbackEnabled: Bool = false,
@@ -118,7 +136,9 @@ struct UserSettings: Codable {
         monthlyTargetDistance: Double = 50000.0,
         sharingName: String = "",
         bodyWeightKg: Double? = nil,
-        autoUploadToTeam: Bool = true
+        autoUploadToTeam: Bool = true,
+        liveTrackingEnabled: Bool = false,
+        liveTrackingIntervalSec: Int = 5
     ) {
         self.soundEnabled = soundEnabled
         self.voiceFeedbackEnabled = voiceFeedbackEnabled
@@ -149,6 +169,8 @@ struct UserSettings: Codable {
         self.sharingName = sharingName
         self._bodyWeightKg = bodyWeightKg
         self.autoUploadToTeam = autoUploadToTeam
+        self._liveTrackingEnabled = liveTrackingEnabled
+        self._liveTrackingIntervalSec = (liveTrackingIntervalSec == 10) ? 10 : 5
     }
 }
 

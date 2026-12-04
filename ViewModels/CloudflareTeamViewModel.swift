@@ -1109,6 +1109,57 @@ class CloudflareTeamViewModel: ObservableObject {
         }
     }
     
+    // MARK: - Live Tracking (MAX)
+
+    func fetchLiveSessions(teamID: String) async -> (response: LiveSessionsResponse?, errorMessage: String?) {
+        guard let url = endpointURL(pathSegments: ["teams", teamID, "live-sessions"]) else {
+            return (nil, "Invalid URL")
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 8.0
+
+        do {
+            let (data, response) = try await authorizedData(for: request)
+            if let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) {
+                let decoded = try JSONDecoder().decode(LiveSessionsResponse.self, from: data)
+                return (decoded, nil)
+            } else {
+                let msg = cleanErrorMessage(from: data, fallback: "ライブ位置情報の取得に失敗しました。")
+                return (nil, msg)
+            }
+        } catch {
+            return (nil, error.localizedDescription)
+        }
+    }
+
+    func updateLiveTrackingVisibility(teamID: String, visibility: LiveTrackingVisibility) async -> Bool {
+        errorMessage = nil
+        guard let url = endpointURL(pathSegments: ["teams", teamID, "live-tracking-settings"]) else {
+            self.errorMessage = "Invalid URL"
+            return false
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "PUT"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let body = ["visibility": visibility.rawValue]
+
+        do {
+            request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [])
+            let (data, response) = try await authorizedData(for: request)
+            if let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) {
+                await fetchMyTeam()
+                return true
+            } else {
+                self.errorMessage = cleanErrorMessage(from: data, fallback: "閲覧権限の更新に失敗しました。")
+                return false
+            }
+        } catch {
+            self.errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
     private func cleanErrorMessage(from data: Data, fallback: String) -> String {
         if let json = try? JSONSerialization.jsonObject(with: data, options: []) as? [String: Any] {
             if let error = json["error"] as? String, !error.isEmpty {
