@@ -24,6 +24,51 @@ enum LocationConstants {
     
     /// GPS精度設定
     static let defaultAccuracy = kCLLocationAccuracyBest
+
+    /// 計測中の連続速度取得用精度設定
+    static let trackingAccuracy: CLLocationAccuracy = kCLLocationAccuracyBestForNavigation
+
+    /// 計測中の連続速度取得用距離フィルター（1Hz連続取得）
+    static let trackingDistanceFilterMeters: CLLocationDistance = kCLDistanceFilterNone
+
+    /// 通常直進時の距離積算・航跡記録の最小移動距離（メートル）
+    static let distanceAccumulationMinMeters: CLLocationDistance = 5.0
+
+    /// 旋回・停止中のドリフト除外用最小移動距離（メートル）
+    static let distanceAccumulationTurningMinMeters: CLLocationDistance = 10.0
+
+    /// 計測に許容する最大水平精度誤差（メートル）
+    static let maxTrackingHorizontalAccuracy: CLLocationAccuracy = 20.0
+
+    /// 速度サンプルに許容する最大速度誤差（m/s）
+    static let maxValidSpeedAccuracyMps: CLLocationSpeedAccuracy = 2.5
+
+    /// 旋回復帰直後のクリーン判定に使う速度誤差閾値（m/s）
+    static let postTurnMaxSpeedAccuracyMps: CLLocationSpeedAccuracy = 1.5
+
+    /// ペース表示する最小速度（m/s）: 9:59 /500m 相当
+    static let minDisplaySpeedMps: Double = 500.0 / 599.0
+
+    /// ペース表示する最大速度（m/s）: 約 0:55 /500m を超えるスパイクを除外
+    static let maxDisplaySpeedMps: Double = 9.0
+
+    /// 距離積算用の最大許容速度（m/s）
+    static let maxPlausibleSpeedMps: Double = 12.0
+
+    /// 直進中の最大許容加速度変化率（m/s²）
+    static let maxPlausibleAccelerationMps2: Double = 3.5
+
+    /// 有効な速度更新が途絶えたとみなすタイムアウト（秒）
+    static let speedStaleTimeoutSeconds: TimeInterval = 4.0
+
+    /// 500mペース表示の有効最小秒数（0:50）
+    static let minValidPaceSeconds: TimeInterval = 50.0
+
+    /// 500mペース表示の有効最大秒数（9:59）
+    static let maxValidPaceSeconds: TimeInterval = 599.0
+
+    /// 平均ペース算出に必要な最小積算距離（メートル）
+    static let minDistanceForAveragePaceMeters: Double = 10.0
     
     /// 速度をkm/hに変換する係数
     static let metersPerSecondToKmPerHour: Double = 3.6

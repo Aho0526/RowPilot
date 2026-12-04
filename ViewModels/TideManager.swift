@@ -12,8 +12,15 @@ class TideManager: ObservableObject {
     /// 地図表示用: 全239地点を公開
     var allStations: [TideStation] { stations }
     
+    static let jstTimeZone = TimeZone(identifier: "Asia/Tokyo")!
+    static var jstCalendar: Calendar {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = jstTimeZone
+        return cal
+    }
+
     // @Published var currentDate is below
-    @Published var currentDate: Date = Calendar.current.startOfDay(for: Date()) {
+    @Published var currentDate: Date = TideManager.jstCalendar.startOfDay(for: Date()) {
         didSet {
             // 日付が変わったらデータを更新
             updateCurrentTideData()
@@ -23,10 +30,13 @@ class TideManager: ObservableObject {
     @Published var cachedText: String?
     @Published var tideDataCache: [String: TideData] = [:] // Key: "yyyy-MM-dd"
     private var rawTextCache: [String: String] = [:] // Key: "\(station.id)_\(year)"
+    private var lastStationLookupLocation: CLLocation?
     
     // Computed property for formatting dates, thread-safe (returns new instance)
     private var dateFormatter: DateFormatter {
         let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = Self.jstTimeZone
         f.dateFormat = "yyyy-MM-dd"
         return f
     }
@@ -276,6 +286,13 @@ class TideManager: ObservableObject {
     
     // 最寄りの観測所を探す（GPS用）
     func findNearestStation(location: CLLocation) {
+        if let lastLoc = lastStationLookupLocation,
+           nearestStation != nil,
+           location.distance(from: lastLoc) < 500 {
+            return
+        }
+        lastStationLookupLocation = location
+
         let sortedStations = stations.sorted {
             let loc1 = CLLocation(latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude)
             let loc2 = CLLocation(latitude: $1.coordinate.latitude, longitude: $1.coordinate.longitude)
@@ -283,13 +300,17 @@ class TideManager: ObservableObject {
         }
 
         guard let nearest = sortedStations.first else { return }
+        let previousNearestId = self.nearestStation?.id
         self.nearestStation = nearest
 
         // 手動選択中は GPS 最寄りへ切り替えない
         guard selectedStation == nil else { return }
 
-        if self.currentTideData == nil {
-            self.currentDate = Calendar.current.startOfDay(for: Date())
+        if self.currentTideData == nil || previousNearestId != nearest.id {
+            if self.currentTideData == nil {
+                self.currentDate = Self.jstCalendar.startOfDay(for: Date())
+            }
+            updateCurrentTideData()
         }
     }
 
@@ -301,7 +322,7 @@ class TideManager: ObservableObject {
     func selectStation(_ station: TideStation) {
         guard selectedStation?.id != station.id else { return }
         self.selectedStation = station
-        self.currentDate = Calendar.current.startOfDay(for: Date())
+        self.currentDate = Self.jstCalendar.startOfDay(for: Date())
         updateCurrentTideData()
     }
 
@@ -309,11 +330,11 @@ class TideManager: ObservableObject {
     func resetToNearestStation() {
         guard selectedStation != nil else { return }
         self.selectedStation = nil
-        self.currentDate = Calendar.current.startOfDay(for: Date())
+        self.currentDate = Self.jstCalendar.startOfDay(for: Date())
         updateCurrentTideData()
     }
     func changeDate(by days: Int) {
-        let calendar = Calendar.current
+        let calendar = Self.jstCalendar
         if let newDate = calendar.date(byAdding: .day, value: days, to: currentDate) {
             // currentDate is already normalized, so adding days keeps it normalized
             self.currentDate = newDate
@@ -334,8 +355,7 @@ class TideManager: ObservableObject {
     
     // 気象庁のテキストデータを取得してパースする
     func fetchTideData(for station: TideStation, date: Date, completion: ((TideData?) -> Void)? = nil) {
-        let calendar = Calendar.current
-        let year = calendar.component(.year, from: date)
+        let year = Self.jstCalendar.component(.year, from: date)
         
         let dateKey = self.dateFormatter.string(from: date)
         let fullKey = "\(station.id)_\(dateKey)"
@@ -391,7 +411,18 @@ class TideManager: ObservableObject {
                 return
             }
             
-            guard let data = data, let text = String(data: data, encoding: .utf8) else {
+            guard let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200 else {
+                let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+                DispatchQueue.main.async {
+                    self?.isLoading = false
+                    self?.errorMessage = "Tide data unavailable (HTTP \(code))"
+                    completion?(nil)
+                }
+                return
+            }
+
+            guard let data = data,
+                  let text = String(data: data, encoding: .ascii) ?? String(data: data, encoding: .utf8) else {
                 DispatchQueue.main.async {
                     self?.isLoading = false
                     self?.errorMessage = "Data decoding failed"
@@ -405,6 +436,11 @@ class TideManager: ObservableObject {
             
             DispatchQueue.main.async {
                 self?.isLoading = false
+                guard !cache.isEmpty else {
+                    self?.errorMessage = "Invalid or empty tide table"
+                    completion?(nil)
+                    return
+                }
                 self?.cachedText = text
                 self?.rawTextCache[rawKey] = text
                 // 既存の他地点のキャッシュとマージ
@@ -427,11 +463,15 @@ class TideManager: ObservableObject {
         
         let lines = text.components(separatedBy: .newlines)
         
-        // Local formatter for background thread safety and performance
+        // Local formatter & calendar locked to JST (Asia/Tokyo) for thread safety and correctness
+        let jstCal = Self.jstCalendar
         let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = Self.jstTimeZone
         formatter.dateFormat = "yyyy-MM-dd"
         
         let targetKey = formatter.string(from: targetDate)
+        let targetMonth = jstCal.component(.month, from: targetDate)
         
         for line in lines {
             let chars = Array(line)
@@ -454,20 +494,20 @@ class TideManager: ObservableObject {
             let mmStr = String(chars[74..<76]).trimmingCharacters(in: .whitespaces)
             let ddStr = String(chars[76..<78]).trimmingCharacters(in: .whitespaces)
             
-            guard let yy = Int(yyStr), let mm = Int(mmStr), let dd = Int(ddStr) else { continue }
+            guard let yy = Int(yyStr), let mm = Int(mmStr), let dd = Int(ddStr), !hourlyLevels.isEmpty else { continue }
             let year = 2000 + yy
 
-            let targetMonth = Calendar.current.component(.month, from: targetDate)
             // ターゲット月とその前後の月のみに絞り込んで超高速化（365日分の不要処理を即パス）
             if abs(mm - targetMonth) > 1 && !(mm == 12 && targetMonth == 1) && !(mm == 1 && targetMonth == 12) {
                 continue
             }
             
             var dateComponents = DateComponents()
+            dateComponents.timeZone = Self.jstTimeZone
             dateComponents.year = year
             dateComponents.month = mm
             dateComponents.day = dd
-            guard let date = Calendar.current.date(from: dateComponents) else { continue }
+            guard let date = jstCal.date(from: dateComponents) else { continue }
             
             // 3. High/Low Tides
             let highTides = parseTideEventsFromChars(chars, startOffset: 80, count: 4)

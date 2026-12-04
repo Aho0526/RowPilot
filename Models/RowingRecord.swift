@@ -27,13 +27,23 @@ struct RowingRecord: Identifiable, Codable {
     var pm5SerialNumber: String?
     var pm5CustomName: String?
     var averageWatt: Int?
+    var calories: Int?
+    var averageHeartRate: Int?
+    var maxHeartRate: Int?
     
     // 詳細データ（グラフ用）
     var dataPoints: [WorkoutDataPoint]?
     
     // クルー情報
     var crewInfo: CrewInfo?
-    
+
+    // 拡張メタデータ (スプリット・天気・潮汐・RPE・体重)
+    var splits: [TeamWorkoutSplitItem]? = nil
+    var weather: WorkoutWeatherSnapshot? = nil
+    var tide: WorkoutTideSnapshot? = nil
+    var rpe: Int? = nil
+    var weightKg: Double? = nil
+
     init(
         id: UUID = UUID(),
         date: Date = Date(),
@@ -51,9 +61,17 @@ struct RowingRecord: Identifiable, Codable {
         pm5SerialNumber: String? = nil,
         pm5CustomName: String? = nil,
         averageWatt: Int? = nil,
+        calories: Int? = nil,
+        averageHeartRate: Int? = nil,
+        maxHeartRate: Int? = nil,
         dataPoints: [WorkoutDataPoint]? = nil,
         crewInfo: CrewInfo? = nil,
-        routePoints: [LocationData]? = nil
+        routePoints: [LocationData]? = nil,
+        splits: [TeamWorkoutSplitItem]? = nil,
+        weather: WorkoutWeatherSnapshot? = nil,
+        tide: WorkoutTideSnapshot? = nil,
+        rpe: Int? = nil,
+        weightKg: Double? = nil
     ) {
         self.id = id
         self.date = date
@@ -71,9 +89,17 @@ struct RowingRecord: Identifiable, Codable {
         self.pm5SerialNumber = pm5SerialNumber
         self.pm5CustomName = pm5CustomName
         self.averageWatt = averageWatt
+        self.calories = calories
+        self.averageHeartRate = averageHeartRate
+        self.maxHeartRate = maxHeartRate
         self.dataPoints = dataPoints
         self.crewInfo = crewInfo
         self.routePoints = routePoints
+        self.splits = splits
+        self.weather = weather
+        self.tide = tide
+        self.rpe = rpe
+        self.weightKg = weightKg
     }
 }
 

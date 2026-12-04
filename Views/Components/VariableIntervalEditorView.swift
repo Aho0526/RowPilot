@@ -7,7 +7,6 @@ struct VariableIntervalEditorView: View {
     @State var intervalType: Int // 0: Distance, 1: Time, 2: Calories
     @State var distanceStr: String
     @State var caloriesStr: String
-    @State var timeH: Int
     @State var timeM: Int
     @State var timeS: Int
     @State var restM: Int
@@ -18,8 +17,8 @@ struct VariableIntervalEditorView: View {
     
     let onSave: (VariableIntervalEntry) -> Void
     
-    init(entry: VariableIntervalEntry?, onSave: @escaping (VariableIntervalEntry) -> Void) {
-        self.isEditing = entry != nil
+    init(entry: VariableIntervalEntry?, isEditing: Bool? = nil, onSave: @escaping (VariableIntervalEntry) -> Void) {
+        self.isEditing = isEditing ?? (entry != nil)
         self.onSave = onSave
         
         let initialEntry = entry ?? VariableIntervalEntry.distanceEntry(meters: 500, rest: 60)
@@ -35,9 +34,9 @@ struct VariableIntervalEditorView: View {
         self._distanceStr = State(initialValue: initialEntry.distanceMeters.map { "\($0)" } ?? "")
         self._caloriesStr = State(initialValue: initialEntry.calories.map { "\($0)" } ?? "")
         
-        let totalTime = initialEntry.timeSeconds ?? 0
-        self._timeH = State(initialValue: totalTime / 3600)
-        self._timeM = State(initialValue: (totalTime % 3600) / 60)
+        // Concept2 Table 19: Fixed/Variable Interval Time max 59:59 (3599s)
+        let totalTime = min(initialEntry.timeSeconds ?? 120, 3599)
+        self._timeM = State(initialValue: totalTime / 60)
         self._timeS = State(initialValue: totalTime % 60)
         
         let rest = initialEntry.restSeconds
@@ -86,15 +85,15 @@ struct VariableIntervalEditorView: View {
                             }
                         } else if intervalType == 1 {
                             VStack(spacing: 8) {
-                                Text("Interval Time".localized)
+                                Text("Interval Time".localized + " (0:20 - 59:59)")
                                     .foregroundColor(Theme.textSecondary)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 HStack(spacing: 0) {
-                                    TimePickerColumn(value: $timeH, range: 0...9, label: "hh")
-                                    Text(":").font(.title).foregroundColor(.white).offset(y: -10)
+                                    Spacer()
                                     TimePickerColumn(value: $timeM, range: 0...59, label: "mm")
                                     Text(":").font(.title).foregroundColor(.white).offset(y: -10)
                                     TimePickerColumn(value: $timeS, range: 0...59, label: "ss")
+                                    Spacer()
                                 }
                                 .padding()
                                 .background(Color.white.opacity(0.05))
@@ -104,7 +103,7 @@ struct VariableIntervalEditorView: View {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text("Calories".localized + " (cal)")
                                     .foregroundColor(Theme.textSecondary)
-                                TextField("5 - 65535", text: $caloriesStr)
+                                TextField("5 - 999", text: $caloriesStr)
                                     .keyboardType(.numberPad)
                                     .textFieldStyle(.plain)
                                     .padding()
@@ -180,11 +179,11 @@ struct VariableIntervalEditorView: View {
             guard let dist = Int(distanceStr) else { return true }
             return dist < 100 || dist > 60000
         } else if intervalType == 1 {
-            let totalSecs = timeH * 3600 + timeM * 60 + timeS
-            return totalSecs < 20 || totalSecs > 36000
+            let totalSecs = timeM * 60 + timeS
+            return totalSecs < 20 || totalSecs > 3599
         } else {
             guard let cals = Int(caloriesStr) else { return true }
-            return cals < 5 || cals > 65535
+            return cals < 5 || cals > 999
         }
     }
     
@@ -193,20 +192,20 @@ struct VariableIntervalEditorView: View {
         let paceSecs = showPace ? (paceM * 60 + paceS) : nil
         
         if intervalType == 0 {
-            if let dist = Int(distanceStr), dist >= 100 {
+            if let dist = Int(distanceStr), dist >= 100, dist <= 60000 {
                 let entry = VariableIntervalEntry(distanceMeters: dist, timeSeconds: nil, calories: nil, restSeconds: restSecs, targetPace500mSeconds: paceSecs)
                 onSave(entry)
                 dismiss()
             }
         } else if intervalType == 1 {
-            let totalSecs = timeH * 3600 + timeM * 60 + timeS
-            if totalSecs >= 20 {
+            let totalSecs = timeM * 60 + timeS
+            if totalSecs >= 20 && totalSecs <= 3599 {
                 let entry = VariableIntervalEntry(distanceMeters: nil, timeSeconds: totalSecs, calories: nil, restSeconds: restSecs, targetPace500mSeconds: paceSecs)
                 onSave(entry)
                 dismiss()
             }
         } else {
-            if let cals = Int(caloriesStr), cals >= 5 {
+            if let cals = Int(caloriesStr), cals >= 5, cals <= 999 {
                 let entry = VariableIntervalEntry(distanceMeters: nil, timeSeconds: nil, calories: cals, restSeconds: restSecs, targetPace500mSeconds: paceSecs)
                 onSave(entry)
                 dismiss()

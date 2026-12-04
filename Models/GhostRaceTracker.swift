@@ -40,6 +40,14 @@ class GhostRaceTracker {
         
         if hasDistance {
             // 新仕様: 保存された距離データを直接使用する
+            if let first = sortedPoints.first, first.timeOffset > 0 {
+                timeline.append(GhostDataPoint(
+                    timeOffset: 0,
+                    distance: 0,
+                    pace: first.pace,
+                    spm: first.spm
+                ))
+            }
             for p in sortedPoints {
                 timeline.append(GhostDataPoint(
                     timeOffset: p.timeOffset,
@@ -73,6 +81,18 @@ class GhostRaceTracker {
                     distance: currentDist,
                     pace: pace,
                     spm: curr.spm
+                ))
+            }
+        }
+
+        // サンプル末尾からワークアウト終了点までのギャップを補完
+        if let last = timeline.last {
+            if record.duration > last.timeOffset || record.distance > last.distance {
+                timeline.append(GhostDataPoint(
+                    timeOffset: max(last.timeOffset, record.duration),
+                    distance: max(last.distance, record.distance),
+                    pace: record.averagePace > 0 ? record.averagePace : last.pace,
+                    spm: record.averageSPM > 0 ? record.averageSPM : last.spm
                 ))
             }
         }

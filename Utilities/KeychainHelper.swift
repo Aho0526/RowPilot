@@ -5,23 +5,50 @@ enum KeychainHelper {
     private static let service = "aho-project.RowPilot.auth"
 
     static func save(key: String, value: String) {
-        guard let data = value.data(using: .utf8) else { return }
+        _ = saveSynchronizableIfAbsent(key: key, value: value, overwriteExisting: true)
+    }
 
-        // 1. iCloud同期Keychainに保存を試みる
+    /// iCloud同期Keychainに既存値がある場合は上書きせず既存値を返す（2台目端末での未同期上書きを防止）
+    @discardableResult
+    static func saveSynchronizableIfAbsent(key: String, value: String, overwriteExisting: Bool = false) -> String {
+        guard let data = value.data(using: .utf8) else { return value }
+
+        if !overwriteExisting, let existingSynced = readSynchronizable(key: key), !existingSynced.isEmpty {
+            saveLocalOnly(key: key, value: existingSynced)
+            return existingSynced
+        }
+
         let syncQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: key,
             kSecAttrSynchronizable as String: kCFBooleanTrue as Any
         ]
-        SecItemDelete(syncQuery as CFDictionary)
+        if overwriteExisting {
+            SecItemDelete(syncQuery as CFDictionary)
+        }
 
         var syncAdd = syncQuery
         syncAdd[kSecValueData as String] = data
         syncAdd[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
         let syncStatus = SecItemAdd(syncAdd as CFDictionary, nil)
 
-        // 2. ローカルKeychainにもフォールバック保存（iCloud Keychain無効端末対策）
+        var resolvedValue = value
+        if !overwriteExisting && syncStatus == errSecDuplicateItem,
+           let existingSynced = readSynchronizable(key: key), !existingSynced.isEmpty {
+            resolvedValue = existingSynced
+        }
+
+        saveLocalOnly(key: key, value: resolvedValue)
+
+        if syncStatus != errSecSuccess && syncStatus != errSecDuplicateItem {
+            print("[KeychainHelper] Save warning for \(key): sync=\(syncStatus)")
+        }
+        return resolvedValue
+    }
+
+    static func saveLocalOnly(key: String, value: String) {
+        guard let data = value.data(using: .utf8) else { return }
         let localQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -34,10 +61,17 @@ enum KeychainHelper {
         localAdd[kSecValueData as String] = data
         localAdd[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         let localStatus = SecItemAdd(localAdd as CFDictionary, nil)
-
-        if syncStatus != errSecSuccess && localStatus != errSecSuccess {
-            print("[KeychainHelper] Save warning for \(key): sync=\(syncStatus), local=\(localStatus)")
+        if localStatus != errSecSuccess {
+            print("[KeychainHelper] Local save warning for \(key): local=\(localStatus)")
         }
+    }
+
+    static func readSynchronizable(key: String) -> String? {
+        return readSingle(key: key, synchronizable: kCFBooleanTrue)
+    }
+
+    static func readLocalOnly(key: String) -> String? {
+        return readSingle(key: key, synchronizable: kCFBooleanFalse)
     }
 
     static func read(key: String) -> String? {

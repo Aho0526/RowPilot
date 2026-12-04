@@ -23,6 +23,27 @@ enum AppLanguage: String, Codable, CaseIterable {
         case .korean: return "ko"
         }
     }
+
+    var webLangPrefix: String {
+        switch self {
+        case .japanese: return ""
+        case .english: return "en/"
+        case .german: return "de/"
+        case .french: return "fr/"
+        case .spanish: return "es/"
+        case .italian: return "it/"
+        case .chineseSimplified: return "zh/"
+        case .korean: return "ko/"
+        }
+    }
+
+    var webTermsURL: URL {
+        URL(string: "https://rowpilot.jp/\(webLangPrefix)terms/")!
+    }
+
+    var webPrivacyPolicyURL: URL {
+        URL(string: "https://rowpilot.jp/\(webLangPrefix)privacy-policy/")!
+    }
 }
 
 class LocalizationManager: ObservableObject {
@@ -63,6 +84,7 @@ class LocalizationManager: ObservableObject {
         "Voice Guide": [.japanese: "音声ガイド", .english: "Voice Guide", .german: "Sprachführer", .french: "Guide vocal", .spanish: "Guía de voz", .italian: "Guida vocale", .chineseSimplified: "语音引导", .korean: "음성 가이드"],
         "Display": [.japanese: "表示設定", .english: "Display", .german: "Anzeige", .french: "Affichage", .spanish: "Pantalla", .italian: "Schermo", .chineseSimplified: "显示", .korean: "표시"],
         "Show Battery": [.japanese: "バッテリー状態を表示", .english: "Show Battery", .german: "Akku anzeigen", .french: "Afficher batterie", .spanish: "Mostrar batería", .italian: "Mostra batteria", .chineseSimplified: "显示电池", .korean: "배터리 표시"],
+        "Show Battery in Portrait": [.japanese: "縦画面でバッテリーを表示", .english: "Show Battery in Portrait", .german: "Akku im Hochformat anzeigen", .french: "Afficher batterie en portrait", .spanish: "Mostrar batería en vertical", .italian: "Mostra batteria in verticale", .chineseSimplified: "竖屏显示电池", .korean: "세로 화면 배터리 표시"],
         "Show GPS Accuracy": [.japanese: "GPS精度を表示", .english: "Show GPS Accuracy", .german: "GPS-Genauigkeit", .french: "Précision GPS", .spanish: "Precisión GPS", .italian: "Precisione GPS", .chineseSimplified: "显示GPS精度", .korean: "GPS 정확도 표시"],
         "Show Help Buttons": [.japanese: "ヘルプボタンを表示", .english: "Show Help Buttons", .german: "Hilfetasten zeigen", .french: "Boutons d'aide", .spanish: "Botones de ayuda", .italian: "Pulsanti aiuto", .chineseSimplified: "显示帮助按钮", .korean: "도움말 버튼 표시"],
         "Weather Display": [.japanese: "天気予報を表示", .english: "Weather Display", .german: "Wetteranzeige", .french: "Météo", .spanish: "Clima", .italian: "Meteo", .chineseSimplified: "天气显示", .korean: "날씨 표시"],
@@ -118,7 +140,7 @@ class LocalizationManager: ObservableObject {
         "RowPilot Premium": [.japanese: "RowPilot プレミアム", .english: "RowPilot Premium", .german: "RowPilot Premium", .french: "RowPilot Premium", .spanish: "RowPilot Premium", .italian: "RowPilot Premium", .chineseSimplified: "RowPilot 高级版", .korean: "RowPilot 프리미엄"],
         "Unlock all features and power up your rowing.": [.japanese: "すべての機能を開放して、練習をさらに効率的に。", .english: "Unlock all features and power up your rowing.", .german: "Alle Funktionen freischalten.", .french: "Débloquer toutes les fonctions.", .spanish: "Desbloquear todas las funciones.", .italian: "Sblocca tutte le funzioni.", .chineseSimplified: "解锁所有功能，提升划船训练。", .korean: "모든 기능을 해제하여 조정 훈련을 강화하세요."],
         "Upgrade RowPilot": [.japanese: "RowPilotをアップグレード", .english: "Upgrade RowPilot", .german: "RowPilot upgraden", .french: "Améliorer RowPilot", .spanish: "Mejorar RowPilot", .italian: "Aggiorna RowPilot", .chineseSimplified: "升级RowPilot", .korean: "RowPilot 업그레이드"],
-        "Unlock premium features and reach your potential.": [.japanese: "プレミアム機能を開放して、あなたの可能性を引き出しましょう。\n 全てのプランは1度の購入で永続的に使用できます。", .english: "Unlock premium features and reach your potential. \n All plans are available for lifetime use with a single purchase. ", .german: "Premium-Funktionen freischalten.\n Alle Pläne – einmalige Zahlung, lebenslanger Zugriff.", .french: "Débloquer fonctions premium.\n Tous plans – achat unique, accès à vie.", .spanish: "Desbloquear funciones premium.\n Todos los planes son de compra única y uso de por vida.", .italian: "Sblocca funzioni premium.\n Tutti i piani – acquisto unico, accesso a vita.", .chineseSimplified: "解锁高级功能，发挥您的潜力。\n 所有计划均为一次性购买，永久使用。", .korean: "프리미엄 기능을 해제하여 잠재력을 발휘하세요.\n 모든 플랜은 1회 구매로 영구 사용 가능합니다."],
+        "Unlock premium features and reach your potential.": [.japanese: "プレミアム機能を開放して、あなたの可能性を引き出しましょう。", .english: "Unlock premium features and reach your potential.", .german: "Premium-Funktionen freischalten und Potenzial entfalten.", .french: "Débloquez les fonctions premium et atteignez votre potentiel.", .spanish: "Desbloquea funciones premium y alcanza tu potencial.", .italian: "Sblocca le funzioni premium e raggiungi il tuo potenziale.", .chineseSimplified: "解锁高级功能，发挥您的潜力。", .korean: "프리미엄 기능을 해제하여 잠재력을 발휘하세요."],
         "CURRENT PLAN": [.japanese: "現在のプラン", .english: "CURRENT PLAN", .german: "AKTUELLER PLAN", .french: "PLAN ACTUEL", .spanish: "PLAN ACTUAL", .italian: "PIANO ATTUALE", .chineseSimplified: "当前计划", .korean: "현재 플랜"],
         "Individual": [.japanese: "個人向け", .english: "Individual", .german: "Einzelperson", .french: "Individuel", .spanish: "Individual", .italian: "Individuale", .chineseSimplified: "个人版", .korean: "개인"],
         "For Managers": [.japanese: "マネージャー向け", .english: "For Managers", .german: "Für Manager", .french: "Pour les managers", .spanish: "Para managers", .italian: "Per manager", .chineseSimplified: "管理员版", .korean: "매니저용"],
@@ -135,13 +157,7 @@ class LocalizationManager: ObservableObject {
         "You are currently subscribed to this plan.": [.japanese: "現在このプランを契約中です。", .english: "You are currently subscribed to this plan.", .german: "Sie haben diesen Plan abonniert.", .french: "Vous êtes abonné à ce plan.", .spanish: "Estás suscrito a este plan.", .italian: "Sei abbonato a questo piano.", .chineseSimplified: "您当前已订阅此计划。", .korean: "현재 이 플랜에 구독 중입니다."],
         "Included Features": [.japanese: "含まれる機能", .english: "Included Features", .german: "Enthaltene Funktionen", .french: "Fonctions incluses", .spanish: "Funciones incluidas", .italian: "Funzioni incluse", .chineseSimplified: "包含功能", .korean: "포함된 기능"],
         "Current Plan": [.japanese: "現在のプラン", .english: "Current Plan", .german: "Aktueller Plan", .french: "Plan actuel", .spanish: "Plan actual", .italian: "Piano attuale", .chineseSimplified: "当前计划", .korean: "현재 플랜"],
-        "RowPilot Enterprise": [.japanese: "RowPilot Enterprise", .english: "RowPilot Enterprise"],
-        "要問い合わせ": [.japanese: "要問い合わせ", .english: "Contact Us"],
-        "基本機能(潮汐確認、GPSレート計、PM5と1:1接続など)": [.japanese: "基本機能(潮汐確認、GPSレート計、PM5と1:1接続など)", .english: "Basic features (tide info, GPS rate meter, PM5 1:1 connection, etc.)"],
-        "ForceCurveやStrava同期などプロ向けの機能を開放": [.japanese: "ForceCurveやStrava同期などプロ向けの機能を開放", .english: "Unlock professional features such as ForceCurve and Strava synchronization"],
-        "PM5複数台接続＋最大1人のメンバーにプランを共有可能": [.japanese: "PM5複数台接続＋最大1人のメンバーにプランを共有可能", .english: "Connect multiple PM5s + share plan with up to 1 member"],
         "最大3人のメンバーにプラン共有可能。CSV出力、レースビュー等を開放": [.japanese: "最大3人のメンバーにプラン共有可能。CSV出力、レースビュー等を開放", .english: "Share plan with up to 3 members. Unlock CSV export, race view, etc."],
-        "大規模導入・独自カスタマイズなど、チームに最適化されたカスタムプラン": [.japanese: "大規模導入・独自カスタマイズなど、チームに最適化されたカスタムプラン", .english: "Customized plan optimized for teams with large-scale deployment & unique modifications."],
         "潮汐情報の確認": [.japanese: "潮汐情報の確認", .english: "Tide Information"],
         "GPSレート計": [.japanese: "GPSレート計", .english: "GPS Stroke Rate"],
         "PM5との1:1接続": [.japanese: "PM5との1:1接続", .english: "PM5 1:1 Connection"],
@@ -156,42 +172,17 @@ class LocalizationManager: ObservableObject {
         "レースビュー開放": [.japanese: "レースビュー開放", .english: "Race View Unlock"],
         "高度なアナリティクス": [.japanese: "高度なアナリティクス", .english: "Advanced Analytics"],
         "最大3名のメンバーとプランを共有": [.japanese: "最大3名のメンバーとプランを共有", .english: "Share plan with up to 3 members"],
-        "最大5名のメンバーとプランを共有": [.japanese: "最大5名のメンバーとプランを共有", .english: "Share plan with up to 5 members"],
-        "最大200名のメンバーとチーム共有": [.japanese: "最大200名のメンバーとチーム共有", .english: "Team sharing with up to 200 members"],
-        "RowPilot Organization": [.japanese: "RowPilot Organization", .english: "RowPilot Organization"],
-        "Organizationプラン": [.japanese: "Organizationプラン", .english: "Organization Plan"],
-        "Organization Plan": [.japanese: "Organizationプラン", .english: "Organization Plan"],
-        "中〜大規模チームで共有して使う": [.japanese: "中〜大規模チームで共有して使う", .english: "Share and use in mid-to-large scale teams"],
-        "プランの共有 (最大5名)": [.japanese: "プランの共有 (最大5名)", .english: "Plan sharing (up to 5 members)"],
-        "最大5人のメンバーにプラン共有可能。チーム共有最大200名、CSV出力、レースビュー等を開放": [.japanese: "最大5人のメンバーにプラン共有可能。チーム共有最大200名、CSV出力、レースビュー等を開放", .english: "Share plan with up to 5 members. Up to 200 team members, CSV export, Race View, etc."],
-        "最大5名のメンバーへのプラン共有に加え、最大200名のチーム共有、CSV形式での記録出力や高度なレースビューを開放します。大規模なクラブ・組織のためのプランです。": [.japanese: "最大5名のメンバーへのプラン共有に加え、最大200名のチーム共有、CSV形式での記録出力や高度なレースビューを開放します。大規模なクラブ・組織のためのプランです。", .english: "In addition to plan sharing for up to 5 members and team sharing for up to 200 members, CSV export and advanced Race View are unlocked. This plan is designed for large clubs and organizations."],
-        "エンタープライズサポート": [.japanese: "エンタープライズサポート", .english: "Enterprise Support"],
-        "チーム人数無制限": [.japanese: "チーム人数無制限", .english: "Unlimited Team Members"],
-        "独自カスタマイズ": [.japanese: "独自カスタマイズ", .english: "Custom Modifications"],
-        "専用クラウド・SLA保証": [.japanese: "専用クラウド・SLA保証", .english: "Dedicated Cloud & SLA Guarantee"],
-        "大規模チーム・団体向け": [.japanese: "大規模チーム・団体向け", .english: "For large teams & organizations"],
-        "プランの共有 (無制限)": [.japanese: "プランの共有 (無制限)", .english: "Unlimited Plan Sharing"],
-        "お問い合わせください。": [.japanese: "お問い合わせください。", .english: "Please contact us."],
         
         // New sharing limit texts
         "マネージャープランの共有 (1名)": [.japanese: "マネージャープランの共有 (1名)", .english: "Share Manager Plan (1 member)"],
         "マネージャープランの共有 (3名)": [.japanese: "マネージャープランの共有 (3名)", .english: "Share Manager Plan (3 members)"],
-        "マネージャープランの共有 (5名)": [.japanese: "マネージャープランの共有 (5名)", .english: "Share Manager Plan (5 members)"],
-        "マネージャープランの共有 (最大5名)": [.japanese: "マネージャープランの共有 (最大5名)", .english: "Share Manager Plan (up to 5 members)"],
         "「マネージャープラン」を1人に共有": [.japanese: "「マネージャープラン」を1人に共有", .english: "Share Manager Plan with 1 member"],
         "「マネージャープラン」を3人に共有": [.japanese: "「マネージャープラン」を3人に共有", .english: "Share Manager Plan with 3 members"],
-        "「マネージャープラン」を5人に共有": [.japanese: "「マネージャープラン」を5人に共有", .english: "Share Manager Plan with 5 members"],
-        "「マネージャープラン」を最大5人に共有": [.japanese: "「マネージャープラン」を最大5人に共有", .english: "Share Manager Plan with up to 5 members"],
-        "メンバー管理 (最大25名)": [.japanese: "メンバー管理 (最大25名)", .english: "Member Management (up to 25)"],
         "メンバー管理 (最大30名)": [.japanese: "メンバー管理 (最大30名)", .english: "Member Management (up to 30)"],
-        "メンバー管理 (最大50名)": [.japanese: "メンバー管理 (最大50名)", .english: "Member Management (up to 50)"],
-        "メンバー管理 (最大80名)": [.japanese: "メンバー管理 (最大80名)", .english: "Member Management (up to 80)"],
         "メンバー管理 (最大100名)": [.japanese: "メンバー管理 (最大100名)", .english: "Member Management (up to 100)"],
         "レースビュー (エルゴ競走モード)": [.japanese: "レースビュー (エルゴ競走モード)", .english: "Race View (Erg Race Mode)"],
         "チーム内データ集約": [.japanese: "チーム内データ集約", .english: "Team Data Aggregation"],
         "個人指導者向け機能(Pro機能に加えてPM5複数台接続を開放)": [.japanese: "個人指導者向け機能(Pro機能に加えてPM5複数台接続を開放)", .english: "For individual coaches (Pro features + multi-PM5 connection)"],
-        "高校部活やサークル向け。最大25名の部員を一元管理し、マネージャー1名に権限共有": [.japanese: "高校部活やサークル向け。最大25名の部員を一元管理し、マネージャー1名に権限共有", .english: "For high schools and clubs. Manage up to 25 members, share 1 manager plan"],
-        "顧問・監督・強豪校向け最上位。最大80名管理、複数指導者体制（管理3名/共有5名）、レースビュー、CSV出力": [.japanese: "顧問・監督・強豪校向け最上位。最大80名管理、複数指導者体制（管理3名/共有5名）、レースビュー、CSV出力", .english: "Top-tier plan for advisors and head coaches. Up to 80 members, multi-coach staff (3 admins / 5 shares), Race View, CSV export"],
         "高校部活やサークル向け。最大30名の部員を一元管理し、マネージャープランを他1名に共有してチーム運営を円滑にします。": [.japanese: "高校部活やサークル向け。最大30名の部員を一元管理し、マネージャープランを他1名に共有してチーム運営を円滑にします。", .english: "For high school and club teams. Centrally manage up to 30 members and share manager plan with 1 coach."],
         "顧問・監督・強豪校向け最上位プラン。最大100名の部員管理、複数指導者体制（管理3名/共有3名）、レースビュー、CSV出力など高度な指導・選考をフルサポートします。": [.japanese: "顧問・監督・強豪校向け最上位プラン。最大100名の部員管理、複数指導者体制（管理3名/共有3名）、レースビュー、CSV出力など高度な指導・選考をフルサポートします。", .english: "Top plan for advisors and head coaches. Fully supports up to 100 members, multi-coach staff (3 admins / 3 shares), Race View, and CSV export."],
         "初回1ヶ月無料トライアル": [.japanese: "初回1ヶ月無料トライアル", .english: "1-Month Free Trial"],
@@ -207,10 +198,7 @@ class LocalizationManager: ObservableObject {
         "コーチ・マネージャー向け": [.japanese: "コーチ・マネージャー向け", .english: "For Coaches & Managers"],
         "部活・チーム・顧問向け": [.japanese: "部活・チーム・顧問向け", .english: "For Teams & Head Coaches"],
         "1人に「マネージャープラン」を共有、30人のメンバーをまとめて管理、AIとテンプレート型の分析機能(準備中)": [.japanese: "1人に「マネージャープラン」を共有、30人のメンバーをまとめて管理、AIとテンプレート型の分析機能(準備中)", .english: "Share Manager Plan with 1 member, manage 30 members, template-based AI analytics (coming soon)"],
-        "3人に「マネージャープラン」を共有、3人を管理者に指定、最大50人をメンバー化、AIと対話型の分析機能(準備中)": [.japanese: "3人に「マネージャープラン」を共有、3人を管理者に指定、最大50人をメンバー化、AIと対話型の分析機能(準備中)", .english: "Share Manager Plan with 3 members, specify 3 admins, up to 50 members, interactive AI analytics (coming soon)"],
-        "最大5人に「マネージャープラン」を共有、7人を管理者として指定、最大200人をメンバーとして追加、AIと対話型の分析機能": [.japanese: "最大5人に「マネージャープラン」を共有、7人を管理者として指定、最大200人をメンバーとして追加、AIと対話型の分析機能", .english: "Share Manager Plan with up to 5 members, specify 7 admins, up to 200 members, interactive AI analytics"],
-        "Organizationプランの廃止について": [.japanese: "Organizationプランの廃止について", .english: "Discontinuation of Organization Plan"],
-        "Organizationプランは廃止されました。次回更新時に自動的にMAXプランへ移行されます。": [.japanese: "Organizationプランは廃止されました。次回更新時に自動的にMAXプランへ移行されます。", .english: "The Organization plan has been discontinued. It will automatically migrate to the MAX plan upon next renewal."],
+        "3人に「マネージャープラン」を共有、3人を管理者に指定、最大100人をメンバー化": [.japanese: "3人に「マネージャープラン」を共有、3人を管理者に指定、最大100人をメンバー化", .english: "Share Manager Plan with 3 members, specify 3 admins, up to 100 members"],
         "チーム作成にはプランのアップグレードが必要です": [.japanese: "チーム作成にはプランのアップグレードが必要です", .english: "Plan upgrade required to create a team"],
         "チームの作成・管理機能を利用するには、TeamプランまたはMAXプランへのご加入が必要です。": [.japanese: "チームの作成・管理機能を利用するには、TeamプランまたはMAXプランへのご加入が必要です。", .english: "A subscription to Team or MAX plan is required to create and manage teams."],
         "チーム機能を開放する (Team / MAX)": [.japanese: "チーム機能を開放する (Team / MAX)", .english: "Unlock Team Features (Team / MAX)"],
@@ -250,12 +238,14 @@ class LocalizationManager: ObservableObject {
         "Pause": [.japanese: "一時停止", .english: "Pause", .german: "Pause", .french: "Pause", .spanish: "Pausa", .italian: "Pausa", .chineseSimplified: "暂停", .korean: "일시정지"],
         "Resume": [.japanese: "再開", .english: "Resume", .german: "Fortsetzen", .french: "Reprendre", .spanish: "Reanudar", .italian: "Riprendi", .chineseSimplified: "继续", .korean: "재개"],
         "Stop": [.japanese: "停止", .english: "Stop", .german: "Stopp", .french: "Arrêter", .spanish: "Detener", .italian: "Stop", .chineseSimplified: "停止", .korean: "정지"],
+        "End": [.japanese: "終了", .english: "End", .german: "Beenden", .french: "Terminer", .spanish: "Finalizar", .italian: "Termina", .chineseSimplified: "结束", .korean: "종료"],
         "Stroke Count": [.japanese: "ストローク数", .english: "Strokes", .german: "Schläge", .french: "Coups", .spanish: "Paladas", .italian: "Colpi", .chineseSimplified: "划桨次数", .korean: "스트로크 수"],
         "Dist/Stroke": [.japanese: "ストロークあたり距離", .english: "Dist/Stroke", .german: "Dist/Schlag", .french: "Dist/Coup", .spanish: "Dist/Palada", .italian: "Dist/Colpo", .chineseSimplified: "每桨距离", .korean: "스트로크당 거리"],
         "Display Settings": [.japanese: "表示設定", .english: "Display Settings", .german: "Anzeigeeinstellungen", .french: "Réglages d'affichage", .spanish: "Config. de pantalla", .italian: "Impostazioni schermo", .chineseSimplified: "显示设置", .korean: "표시 설정"],
         "Left Element": [.japanese: "左下の表示項目", .english: "Left Display Item", .german: "Linkes Element", .french: "Élément gauche", .spanish: "Elemento izquierdo", .italian: "Elemento sinistro", .chineseSimplified: "左侧显示项", .korean: "좌측 표시 항목"],
         "Right Element": [.japanese: "右下の表示項目", .english: "Right Display Item", .german: "Rechtes Element", .french: "Élément droit", .spanish: "Elemento derecho", .italian: "Elemento destro", .chineseSimplified: "右侧显示项", .korean: "우측 표시 항목"],
         "Motion Sensitivity": [.japanese: "モーション感度 (G)", .english: "Motion Sensitivity (G)", .german: "Bewegungsempfindlichkeit (G)", .french: "Sensibilité mouvement (G)", .spanish: "Sensibilidad movimiento (G)", .italian: "Sensibilità moto (G)", .chineseSimplified: "运动灵敏度 (G)", .korean: "모션 감도 (G)"],
+        "Motion Sensitivity Hint": [.japanese: "値が小さいほど弱い動きも検知します（標準: 0.10 G）", .english: "Lower values detect lighter motion (Default: 0.10 G)", .german: "Kleinere Werte erkennen schwächere Bewegungen (Standard: 0.10 G)", .french: "Plus bas = plus sensible aux mouvements légers (Défaut : 0.10 G)", .spanish: "Menor valor detecta movimientos más suaves (Predet.: 0.10 G)", .italian: "Valori bassi rilevano movimenti più leggeri (Default: 0.10 G)", .chineseSimplified: "数值越小越灵敏（默认: 0.10 G）", .korean: "값이 낮을수록 약한 움직임도 감지 (기본: 0.10 G)"],
         
         // MARK: - Portrait View
         "Rowing Mode": [.japanese: "乗艇モード", .english: "Rowing Mode", .german: "Rudermodus", .french: "Mode aviron", .spanish: "Modo remo", .italian: "Modalità canottaggio", .chineseSimplified: "划船模式", .korean: "조정 모드"],
@@ -291,122 +281,555 @@ class LocalizationManager: ObservableObject {
         "Duration": [.japanese: "時間", .english: "Duration", .german: "Dauer", .french: "Durée", .spanish: "Duración", .italian: "Durata", .chineseSimplified: "时长", .korean: "시간"],
         
         // MARK: - Terms View
-        "Terms_LastUpdated": [.japanese: "最終更新日: 2026年5月10日", .english: "Last Updated: May 10, 2026"],
-        "Term_1_Title": [.japanese: "1. はじめに", .english: "1. Introduction"],
+        "Privacy Policy": [.japanese: "プライバシーポリシー", .english: "Privacy Policy", .german: "Datenschutzerklärung", .french: "Politique de confidentialité", .spanish: "Política de privacidad", .italian: "Informativa sulla privacy", .chineseSimplified: "隐私政策", .korean: "개인정보처리방침"],
+        "Terms & Privacy": [.japanese: "利用規約・プライバシー", .english: "Terms & Privacy", .german: "Bedingungen & Datenschutz", .french: "Conditions & Confidentialité", .spanish: "Términos y privacidad", .italian: "Termini e privacy", .chineseSimplified: "条款与隐私", .korean: "약관 및 개인정보"],
+        "Open Web Terms": [.japanese: "Web版の利用規約を開く", .english: "Open Web Terms of Use", .german: "Web-Nutzungsbedingungen öffnen", .french: "Ouvrir les conditions sur le Web", .spanish: "Abrir términos en la web", .italian: "Apri termini sul Web", .chineseSimplified: "打开网页版服务条款", .korean: "웹 이용약관 열기"],
+        "Terms_LastUpdated": [
+            .japanese: "適用日: 2026年12月3日",
+            .english: "Effective Date: December 3, 2026",
+            .german: "Gültig ab: 3. Dezember 2026",
+            .french: "Date d'entrée en vigueur : 3 décembre 2026",
+            .spanish: "Fecha de aplicación: 3 de diciembre de 2026",
+            .italian: "Data di entrata in vigore: 3 dicembre 2026",
+            .chineseSimplified: "生效日期：2026年12月3日",
+            .korean: "적용일: 2026년 12월 3일"
+        ],
+        "Term_1_Title": [
+            .japanese: "1. はじめに",
+            .english: "1. Introduction",
+            .german: "1. Einleitung",
+            .french: "1. Introduction",
+            .spanish: "1. Introducción",
+            .italian: "1. Introduzione",
+            .chineseSimplified: "1. 引言",
+            .korean: "1. 개요"
+        ],
         "Term_1_Content": [.japanese: """
-        本利用規約（以下「本規約」といいます。）は、RowPilot（以下「本アプリ」といいます。）の利用条件を定めるものです。
-        ユーザーは、本アプリを利用することにより、本規約に同意したものとみなされます。
-        また、本アプリは個人により開発されたアプリであり、提供内容は予告なく変更される場合があります。
+        本利用規約（以下「本規約」といいます。）は、RowPilot（以下「本アプリ」といいます。）およびWebチームポータル（rowpilot.jp/teams/）を含む関連サービス（総称して「本サービス」といいます。）の利用条件を定めるものです。ユーザーは、本サービスを利用することにより、本規約に同意したものとみなされます。
+        また、本サービスは個人により開発・運営されており、提供内容は予告なく変更される場合があります。
         """, .english: """
-        This Terms of Service ("Terms") defines the conditions for using RowPilot ("App").
-        By using the App, you are deemed to have agreed to these Terms.
-        This App is developed by an individual, and the content provided may change without notice.
+        These Terms of Use ("Terms") set forth the conditions governing the use of RowPilot ("App") and related services including the Web Team Portal (rowpilot.jp/teams/) (collectively, the "Service"). By using the Service, you are deemed to have agreed to these Terms.
+        Please note that the Service is developed and operated by an individual, and its features may be modified without prior notice.
+        """, .german: """
+        Diese Nutzungsbedingungen regeln die Nutzung von RowPilot und der zugehörigen Dienste einschließlich des Web-Team-Portals (rowpilot.jp/teams/). Mit der Nutzung des Dienstes gelten diese Bedingungen als akzeptiert.
+        Der Dienst wird von einer Einzelperson entwickelt und betrieben; Funktionen können ohne vorherige Ankündigung geändert werden.
+        """, .french: """
+        Les présentes Conditions régissent l'utilisation de RowPilot et des services associés, y compris le Portail Web Équipes (rowpilot.jp/teams/). En utilisant le Service, vous acceptez ces Conditions.
+        Le Service est développé et exploité à titre individuel et peut être modifié sans préavis.
+        """, .spanish: """
+        Estos Términos regulan el uso de RowPilot y los servicios relacionados, incluido el Portal Web de Equipos (rowpilot.jp/teams/). Al usar el Servicio, aceptas estos Términos.
+        El Servicio es desarrollado y operado de forma individual y sus funciones pueden modificarse sin previo aviso.
+        """, .italian: """
+        I presenti Termini regolano l'uso di RowPilot e dei servizi associati, incluso il Portale Web Team (rowpilot.jp/teams/). Utilizzando il Servizio, accetti questi Termini.
+        Il Servizio è sviluppato e gestito da un singolo sviluppatore e può essere modificato senza preavviso.
+        """, .chineseSimplified: """
+        本服务条款规定了 RowPilot 及包括网页团队门户（rowpilot.jp/teams/）在内的相关服务的使用条件。使用本服务即视为您同意本条款。
+        本服务由个人开发并运营，所提供的内容可能会在不预先通知的情况下发生变更。
+        """, .korean: """
+        본 이용약관은 RowPilot 및 웹 팀 포털(rowpilot.jp/teams/)을 포함한 관련 서비스의 이용 조건을 정합니다. 본 서비스를 이용함으로써 본 약관에 동의한 것으로 간주됩니다.
+        본 서비스는 개인이 개발·운영하며 제공 내용은 사전 예고 없이 변경될 수 있습니다.
         """],
-        "Term_2_Title": [.japanese: "2. 本アプリの目的", .english: "2. Purpose of the App"],
+        "Term_2_Title": [
+            .japanese: "2. 本アプリの目的",
+            .english: "2. Purpose of the App",
+            .german: "2. Zweck der App",
+            .french: "2. Objectif de l'application",
+            .spanish: "2. Finalidad de la aplicación",
+            .italian: "2. Scopo dell'app",
+            .chineseSimplified: "2. 本应用的目的",
+            .korean: "2. 본 앱의 목적"
+        ],
         "Term_2_Content": [.japanese: """
-        本アプリは、ローイング、またはそれに関わる練習の記録・分析・振り返りを補助することを目的としたアプリです。
+        本アプリは、ローイング、またはそれに関わる練習の記録・分析・振り返り・チーム内での情報共有を補助することを目的としています。
         競技成績の保証、健康・安全の保証を行うものではありません。
         """, .english: """
-        The App is intended to assist in recording, analyzing, and reviewing rowing and related training.
-        It does not guarantee competitive performance, health, or safety.
+        The App is intended to assist in recording, analyzing, reviewing, and sharing rowing and related training sessions within teams.
+        It makes no guarantees regarding competitive performance, health, or safety.
+        """, .german: """
+        Die App unterstützt die Aufzeichnung, Analyse, Auswertung und teaminterne Freigabe von Rudertraining.
+        Sie übernimmt keine Garantie für sportliche Leistungen, Gesundheit oder Sicherheit.
+        """, .french: """
+        L'Application vise à faciliter l'enregistrement, l'analyse, le suivi et le partage d'équipe des entraînements d'aviron.
+        Elle ne garantit ni les performances, ni la santé, ni la sécurité.
+        """, .spanish: """
+        La Aplicación ayuda a registrar, analizar, revisar y compartir en equipo entrenamientos de remo.
+        No garantiza rendimiento deportivo, salud ni seguridad.
+        """, .italian: """
+        L'App supporta la registrazione, l'analisi, la revisione e la condivisione in team degli allenamenti di canottaggio.
+        Non garantisce prestazioni sportive, salute o sicurezza.
+        """, .chineseSimplified: """
+        本应用旨在辅助记录、分析、回顾以及在团队内共享赛艇及相关训练。
+        本应用不对竞技成绩、健康状况或人身安全作任何保证。
+        """, .korean: """
+        본 앱은 조정 및 관련 훈련의 기록, 분석, 회고 및 팀 내 공유를 보조하기 위한 목적의 앱입니다.
+        경기 성적이나 건강 및 안전을 보장하지 않습니다.
         """],
-        "Term_3_Title": [.japanese: "3. 安全について", .english: "3. About Safety"],
+        "Term_3_Title": [
+            .japanese: "3. 安全について",
+            .english: "3. Safety",
+            .german: "3. Sicherheitshinweise",
+            .french: "3. Sécurité",
+            .spanish: "3. Sobre la seguridad",
+            .italian: "3. Sicurezza",
+            .chineseSimplified: "3. 安全注意事项",
+            .korean: "3. 안전에 대하여"
+        ],
         "Term_3_Content": [.japanese: """
-        本アプリは、水上での使用を想定した機能を含んでいます。
-        水上で本アプリを操作する際は、周囲の状況および自身の安全に十分配慮し、危険が生じるおそれがある場合には、直ちに使用を中止してください。
-        水上での使用に伴い、端末の紛失や故障等が生じた場合においても、当方は一切の責任を負いません。ユーザー自身の責任においてご利用ください。
+        本アプリは、水上での使用を想定した機能を含んでいます。水上で本アプリを操作する際は、周囲の状況および自身の安全に十分配慮し、危険が生じるおそれがある場合には、直ちに使用を中止してください。
+        水上での本アプリの使用に伴い、端末の紛失や故障、または衝突事故等が生じた場合においても、当方は一切の責任を負いません。ユーザー自身の責任においてご利用ください。
         """, .english: """
-        The App includes functions intended for use on the water.
-        When operating the App on the water, pay close attention to your surroundings and safety. If there is any danger, stop using it immediately.
-        We are not responsible for any loss or malfunction of devices during use on the water. Please use it at your own risk.
+        The App includes features designed for use on the water. When operating the App on the water, pay close attention to surrounding conditions and your own safety, and immediately discontinue use whenever any hazard may arise.
+        We assume no liability whatsoever for lost or damaged devices, collisions, or other accidents occurring during on-water use. Please use the App strictly at your own risk.
+        """, .german: """
+        Die App enthält Funktionen für den Einsatz auf dem Wasser. Achten Sie stets auf Ihre Umgebung und Sicherheit und beenden Sie die Nutzung bei Gefahr sofort.
+        Für Verlust, Beschädigung, Kollisionen oder Unfälle auf dem Wasser haften wir nicht. Die Nutzung erfolgt auf eigene Gefahr.
+        """, .french: """
+        L'Application inclut des fonctions destinées à l'eau. Surveillez votre environnement et votre sécurité et cessez toute manipulation en cas de danger.
+        Nous déclinons toute responsabilité en cas de perte, panne, collision ou accident sur l'eau. Utilisation à vos propres risques.
+        """, .spanish: """
+        La Aplicación incluye funciones para uso en el agua. Presta atención al entorno y a tu seguridad, y detén su uso de inmediato ante cualquier peligro.
+        No asumimos responsabilidad por pérdida, avería, colisiones o accidentes en el agua. Úsala bajo tu propia responsabilidad.
+        """, .italian: """
+        L'App include funzioni per l'uso in acqua. Presta attenzione all'ambiente e alla sicurezza e interrompi subito l'uso in caso di pericolo.
+        Non rispondiamo di perdita, danni, collisioni o incidenti in acqua. L'uso è a proprio rischio.
+        """, .chineseSimplified: """
+        本应用包含适用于水上训练的功能。在水上操作时请务必注意周围环境与自身安全，如有危险请立即停止使用。
+        因水上使用导致的设备丢失、损坏或碰撞事故等，开发方概不承担责任，请自行承担风险。
+        """, .korean: """
+        본 앱에는 수상 사용을 상정한 기능이 포함되어 있습니다. 수상에서 조작할 때는 주변과 안전에 주의하고 위험 시 즉시 중단해 주십시오.
+        기기 분실·고장·충돌 사고 등에 대해 당사는 책임을 지지 않으며 본인 책임하에 이용해야 합니다.
         """],
-        "Term_4_Title": [.japanese: "4. 取得する情報", .english: "4. Information Collected"],
+        "Term_4_Title": [
+            .japanese: "4. 取得・利用する情報",
+            .english: "4. Information Collected and Used",
+            .german: "4. Erhobene und genutzte Informationen",
+            .french: "4. Informations collectées et utilisées",
+            .spanish: "4. Información recopilada y utilizada",
+            .italian: "4. Informazioni raccolte e utilizzate",
+            .chineseSimplified: "4. 获取与使用的信息",
+            .korean: "4. 수집 및 이용하는 정보"
+        ],
         "Term_4_Content": [.japanese: """
-        本アプリは、以下の情報を取得する場合があります。
-        •  位置情報（GPS）：練習距離、速度、ペース、経路の記録・表示のため
-        •  時刻・経過時間
-        •  端末情報（OS種別等、動作確認のため）
-        取得する情報は、本アプリの機能提供に必要な範囲に限られます。
-        また、これらの情報はすべてデバイス内で安全に処理され、ユーザーの同意なしに外部に送信されることはありません。
+        本サービスは、機能提供のため以下の情報を取得・利用する場合があります。
+        • 位置情報（GPS）：距離・速度・ペース・経路の記録、最寄り潮汐観測所・気象情報の取得、SOS作成および任意のお問い合わせ添付のため
+        • Bluetooth：Concept2 PM5エルゴメーターおよび標準BLE心拍センサーからのトレーニング数値・心拍数取得のため
+        • NFC：対応するエルゴメーターとの近接接続補助のため
+        • モーションセンサー：水上でのストロークレート（SPM）および旋回検出のため
+        • 時刻・端末情報・ユーザー設定（表示名、体重、RPE、メモ、クルー情報等）
+        • Web認証およびお問い合わせ入力内容（任意のメールアドレスを含む）
+        詳細は別途定めるプライバシーポリシーに従います。
         """, .english: """
-        The App may collect the following information:
-        • Location (GPS): For recording and displaying distance, speed, pace, and routes.
-        • Time and elapsed time.
-        • Device info (OS type, etc., for operation verification).
-        Information collected is limited to what is necessary for the App's functions.
-        In addition, since all of this information is safely processed on your device, it is never sent to external sources without user consent.
+        The Service may obtain and use the following information to provide its features:
+        • Location (GPS): distance, speed, pace, and route recording, nearest tide station and weather forecasts, SOS messages, and optional inquiry attachments.
+        • Bluetooth: training metrics and heart rate data from Concept2 PM5 ergometers and standard BLE heart rate sensors.
+        • NFC: proximity pairing assistance with supported ergometers.
+        • Motion sensors: on-water stroke rate (SPM) and turning detection.
+        • Time, device info, and user settings (display name, body weight, RPE, notes, crew details, etc.).
+        • Web authentication and inquiry submissions (including optional email addresses).
+        Handling details are governed by our Privacy Policy.
+        """, .german: """
+        Der Dienst kann folgende Informationen verarbeiten:
+        • Standort (GPS): Distanz, Geschwindigkeit, Pace, Route, Gezeiten, Wetter, SOS und optionale Support-Anhänge.
+        • Bluetooth: Trainingswerte und Herzfrequenz von Concept2 PM5 und BLE-Herzfrequenzsensoren.
+        • NFC: Nahbereichskopplung mit kompatiblen Ergometern.
+        • Bewegungssensoren: Schlagzahl (SPM) und Wendeerkennung.
+        • Zeit, Gerätedaten, Nutzereinstellungen (Name, Gewicht, RPE, Notizen, Crew).
+        • Web-Authentifizierung und Kontaktanfragen (inkl. optionaler E-Mail).
+        Details regelt unsere Datenschutzerklärung.
+        """, .french: """
+        Le Service peut collecter et utiliser :
+        • Localisation (GPS) : distance, vitesse, allure, tracé, marées, météo, SOS et pièce jointe facultative de contact.
+        • Bluetooth : données Concept2 PM5 et capteurs cardiaques BLE standards.
+        • NFC : aide au couplage par proximité.
+        • Capteurs de mouvement : cadence (SPM) et détection de virages.
+        • Heure, appareil et réglages (nom, poids, RPE, notes, équipage).
+        • Authentification Web et formulaire de contact (e-mail facultatif inclus).
+        Voir notre Politique de confidentialité pour plus de détails.
+        """, .spanish: """
+        El Servicio puede utilizar:
+        • Ubicación (GPS): distancia, velocidad, ritmo, ruta, mareas, clima, SOS y adjunto opcional en consultas.
+        • Bluetooth: métricas de Concept2 PM5 y sensores cardíacos BLE estándar.
+        • NFC: asistencia de emparejamiento por proximidad.
+        • Sensores de movimiento: detección de SPM y giros.
+        • Hora, dispositivo y ajustes (nombre, peso, RPE, notas, tripulación).
+        • Autenticación web y formulario de consulta (incluido correo opcional).
+        Consulta la Política de privacidad para más detalles.
+        """, .italian: """
+        Il Servizio può acquisire e utilizzare:
+        • Posizione (GPS): distanza, velocità, passo, percorso, maree, meteo, SOS e allegato facoltativo per richieste.
+        • Bluetooth: metriche Concept2 PM5 e sensori cardiaci BLE standard.
+        • NFC: abbinamento ravvicinato.
+        • Sensori di movimento: rilevamento SPM e virate.
+        • Ora, dispositivo e impostazioni (nome, peso, RPE, note, equipaggio).
+        • Autenticazione web e modulo di contatto (email facoltativa inclusa).
+        Per i dettagli consulta l'Informativa sulla privacy.
+        """, .chineseSimplified: """
+        本服务可能获取并使用以下信息：
+        • 位置信息（GPS）：距离、速度、配速与轨迹记录，潮汐与天气查询，SOS 及反馈可选附带位置。
+        • 蓝牙：Concept2 PM5 及标准 BLE 心率传感器的训练与心率数据。
+        • NFC：辅助兼容测功仪近距离配对。
+        • 运动传感器：水上桨频（SPM）与转向检测。
+        • 时间、设备信息及用户设置（显示名称、体重、RPE、备注、艇员配置等）。
+        • 网页认证与反馈表单输入内容（含可选邮箱）。
+        详情请参阅隐私政策。
+        """, .korean: """
+        본 서비스는 다음 정보를 수집·이용할 수 있습니다:
+        • 위치 정보(GPS): 거리·속도·페이스·경로 기록, 조류·날씨 조회, SOS 및 문의 시 선택적 첨부.
+        • Bluetooth: Concept2 PM5 및 표준 BLE 심박 센서 데이터.
+        • NFC: 호환 에르고미터 근접 연결 보조.
+        • 모션 센서: 수상 SPM 및 선회 감지.
+        • 시각, 기기 정보 및 사용자 설정(이름, 체중, RPE, 메모, 크루 정보 등).
+        • 웹 인증 및 문의 양식 입력 내용(선택적 이메일 포함).
+        세부 사항은 개인정보처리방침을 따릅니다.
         """],
-        "Term_5_Title": [.japanese: "5. 位置情報の取り扱い", .english: "5. Handling of Location Information"],
+        "Term_5_Title": [
+            .japanese: "5. 位置情報の取り扱い",
+            .english: "5. Handling of Location Data",
+            .german: "5. Umgang mit Standortdaten",
+            .french: "5. Traitement des données de localisation",
+            .spanish: "5. Tratamiento de los datos de ubicación",
+            .italian: "5. Trattamento dei dati di posizione",
+            .chineseSimplified: "5. 位置信息的处理",
+            .korean: "5. 위치 정보의 처리"
+        ],
         "Term_5_Content": [.japanese: """
-        本アプリは、練習距離・速度・経路の記録を目的として、位置情報（GPS）を利用します。
-        位置情報の取得は、ユーザーが端末の設定において許可した場合に限り行われます。
-        取得された位置情報は、本アプリの機能提供の範囲内でのみ利用され、開発者を含む第三者へ意図せず提供されることはありません。
-        ユーザーは、端末の設定により、いつでも位置情報の利用を停止することができます。
+        本アプリは、練習距離・速度・経路の記録、潮汐・天気情報の取得、SOS機能および任意のお問い合わせ添付を目的として、ユーザーが端末設定で許可した場合に限り位置情報（GPS）を利用します。
+        通常の個人利用で記録されたGPS軌跡は端末内および個人のiCloud領域に保存されます。天気予報の取得、チーム同期での共有、またはユーザーが任意で選択したお問い合わせ添付・SOS送信を行う場合を除き、開発者や第三者へ送信されることはありません。端末の設定からいつでも利用を停止できます。
         """, .english: """
-        The App use Location (GPS) for recording distance, speed and route.
-        Location data is only accessed if you grant permission in your device settings.
-        Collected data is used only within the App's functions; we do not view, collect, or provide this data to third parties.
-        You can stop location usage at any time through your device settings.
+        The App uses location data (GPS) only when permitted in device settings, for recording distance, speed, and route, fetching tide and weather info, SOS alerts, and optional inquiry attachments.
+        GPS routes recorded for personal use stay on your device and personal iCloud. Except for weather lookups, team synchronization, or explicit SOS/inquiry submissions, location data is never sent to the developer or third parties. You can disable access anytime in device settings.
+        """, .german: """
+        Standortdaten (GPS) werden nur bei Erlaubnis in den Geräteeinstellungen für Trainingserfassung, Gezeiten, Wetter, SOS und optionale Support-Anhänge genutzt.
+        GPS-Routen der Einzelnutzung verbleiben auf Ihrem Gerät und in Ihrer iCloud. Außer beim Wetterabruf, bei Teamsynchronisation sowie bei SOS- oder Support-Anfragen erfolgt keine Übertragung an den Entwickler oder Dritte.
+        """, .french: """
+        L'Application utilise le GPS uniquement avec votre autorisation système pour enregistrer vos séances, consulter marées et météo, envoyer un SOS ou joindre la position à une demande.
+        Les tracés personnels restent sur votre appareil et votre iCloud. Hormis pour la météo, la synchro d'équipe, les SOS ou les demandes de support validées, rien n'est envoyé à des tiers.
+        """, .spanish: """
+        La Aplicación usa GPS solo si lo autorizas en ajustes para registrar entrenamientos, consultar mareas y clima, enviar SOS o adjuntarlo a consultas.
+        Las rutas de uso personal permanecen en tu dispositivo e iCloud. Salvo al consultar el clima, sincronizar equipos o enviar SOS/consultas, no se transmiten al desarrollador ni a terceros.
+        """, .italian: """
+        L'App utilizza il GPS solo previo consenso per registrare sessioni, maree, meteo, SOS e allegati di contatto facoltativi.
+        I percorsi personali restano su dispositivo e iCloud. Salvo meteo, sincronizzazione di team o invio esplicito di SOS/richieste, i dati non vengono inviati allo sviluppatore o a terzi.
+        """, .chineseSimplified: """
+        本应用仅在用户于设备设置中允许时使用位置信息（GPS），用于记录距离、速度与轨迹，查询潮汐和天气，发送 SOS 及反馈可选附加位置。
+        个人使用记录的 GPS 轨迹保存在设备本地与个人 iCloud 中。除获取天气、团队同步共享或用户主动触发的 SOS/反馈外，不会发送给开发者或第三方。您可随时在系统设置中关闭。
+        """, .korean: """
+        본 앱은 기기 설정에서 허용한 경우에 한하여 훈련 기록, 조류·날씨 조회, SOS 및 선택적 문의 첨부를 위해 위치 정보(GPS)를 이용합니다.
+        개인 이용 시 기록된 GPS 경로는 기기와 개인 iCloud에 저장되며 날씨 조회, 팀 동기화, 명시적 SOS/문의 전송 외에는 개발자나 제3자에게 전송되지 않습니다.
         """],
-        "Term_6_Title": [.japanese: "6. データの保存", .english: "6. Data Storage"],
+        "Term_6_Title": [
+            .japanese: "6. データの保存・同期・サブスクリプション",
+            .english: "6. Data Storage, Synchronization, and Subscriptions",
+            .german: "6. Datenspeicherung, Synchronisation und Abonnements",
+            .french: "6. Stockage, synchronisation et abonnements",
+            .spanish: "6. Almacenamiento, sincronización y suscripciones",
+            .italian: "6. Archiviazione, sincronizzazione e abbonamenti",
+            .chineseSimplified: "6. 数据保存、同步与订阅",
+            .korean: "6. 데이터 저장, 동기화 및 구독"
+        ],
         "Term_6_Content": [.japanese: """
-        練習記録データは、ユーザーの端末内に保存されます。
-        機種変更、アプリ削除等によりデータが消失する可能性がありますが、iCloudにバックアップすることで情報の保持が可能になります。
-        データの消失・破損について、当方は責任を負いません。
+        練習記録データは原則として端末内に保存されます。機種変更等で消失する可能性がありますが、iCloudバックアップまたはチーム同期により保持可能です。データの消失・破損について当方は責任を負いません。
+
+        [6.1 チーム管理機能およびWebポータル]
+        Team以上のプランでは、チーム同期を有効にしたユーザーの記録（表示名、ユーザーID、数値統計、心拍数、体重、RPE、メモ、タグ、クルー情報、気象/潮汐スナップショット、間引きされたGPS航跡データ、フィードバック、課題、および招待されたWebコーチのメールアドレス等）がCloudflare D1へ保存され、チーム内で共有されます。
+        プラン解約またはダウングレード後は、契約終了日から原則30日間の猶予後にアーカイブ化または超過メンバー・枠の自動整理が行われます。設定からサーバーアカウントと共有データの削除も可能です。
+
+        [6.2 iCloudバックアップ]
+        個人のワークアウト記録（GPS軌跡含む）は任意で自身のiCloud Driveへバックアップでき、開発者はアクセスできません。
+
+        [6.3 サブスクリプション]
+        有料プラン（Pro / Manager / Team / MAX）はApp Storeの自動更新サブスクリプション（StoreKit 2）で提供され、解約しない限り期間終了の24時間前までに自動更新されます。購入・返金はAppleの規定およびApple標準EULAに従います。
         """, .english: """
-        Training records are saved on your device.
-        Data may be lost during device changes or App deletion, but can be preserved via iCloud backup.
-        We are not responsible for data loss or corruption.
+        Workout records are stored locally by default. Data may be lost upon device changes or deletion, though iCloud backup or team synchronization can preserve records. We are not liable for data loss or corruption.
+
+        [6.1 Team Management and Web Portal]
+        On Team and MAX plans, when team sync is enabled, records (display name, user ID, stats, heart rate, weight, RPE, notes, tags, crew info, weather/tide snapshots, downsampled GPS routes, feedback, assignments, and invited Web Coach emails) are saved to Cloudflare D1 and shared within the team.
+        After cancellation or downgrade, following a 30-day grace period, teams may enter a read-only archive state or excess members/seats may be automatically removed. You can delete your server account and shared data from Settings.
+
+        [6.2 iCloud Backup]
+        Personal workout records (including GPS routes) can optionally be backed up to your iCloud Drive; the developer cannot access them.
+
+        [6.3 Subscriptions]
+        Paid plans (Pro, Manager, Team, MAX) are auto-renewable App Store subscriptions (StoreKit 2), renewing automatically unless canceled at least 24 hours before period end. Purchases and refunds are governed by Apple terms and Apple's Standard EULA.
+        """, .german: """
+        Trainingsdaten werden standardmäßig lokal gespeichert und können über iCloud oder Teamsynchronisation gesichert werden. Für Datenverlust haften wir nicht.
+
+        [6.1 Teamverwaltung und Web-Portal]
+        Ab dem Team-Tarif werden bei aktivierter Synchronisation Trainingsdaten (Name, ID, Statistiken, Herzfrequenz, Gewicht, RPE, Notizen, Crew, Wetter/Gezeiten, reduzierte GPS-Routen, Feedback, Aufgaben und Web-Trainer-E-Mails) auf Cloudflare D1 gespeichert und im Team geteilt.
+        Nach Kündigung oder Herabstufung folgt nach 30 Tagen Übergangsfrist ggf. eine Archivierung oder Bereinigung überzähliger Mitglieder. Konto und geteilte Daten können in den Einstellungen gelöscht werden.
+
+        [6.2 iCloud-Backup]
+        Persönliche Daten inklusive GPS-Routen lassen sich in Ihrem iCloud Drive sichern (kein Entwicklerzugriff).
+
+        [6.3 Abonnements]
+        Bezahlpläne (Pro, Manager, Team, MAX) verlängern sich über StoreKit 2 automatisch, sofern nicht 24 Stunden vor Ablauf gekündigt wird. Es gelten die Apple-Bedingungen und die Apple Standard-EULA.
+        """, .french: """
+        Les séances sont enregistrées localement et peuvent être conservées via iCloud ou la synchronisation d'équipe. Nous déclinons toute responsabilité en cas de perte.
+
+        [6.1 Gestion d'équipe et Portail Web]
+        Avec Team ou MAX, les données synchronisées (nom, ID, statistiques, fréquence cardiaque, poids, RPE, notes, équipage, météo/marée, tracés GPS simplifiés, retours, tâches et e-mails des coachs Web) sont stockées sur Cloudflare D1 et partagées dans l'équipe.
+        En cas de résiliation ou rétrogradation, après un délai de grâce de 30 jours, l'équipe peut passer en archive en lecture seule ou voir les membres excédentaires supprimés. Vous pouvez supprimer votre compte serveur dans les Réglages.
+
+        [6.2 Sauvegarde iCloud]
+        Vos séances personnelles (tracés GPS inclus) peuvent être sauvegardées sur votre iCloud Drive sans accès du développeur.
+
+        [6.3 Abonnements]
+        Les forfaits payants (Pro, Manager, Team, MAX) sont renouvelés automatiquement via StoreKit 2 sauf annulation 24 h avant l'échéance, selon les conditions et l'EULA standard d'Apple.
+        """, .spanish: """
+        Los registros se guardan localmente y pueden respaldarse mediante iCloud o sincronización de equipo. No somos responsables de pérdidas de datos.
+
+        [6.1 Gestión de equipos y Portal Web]
+        En los planes Team y MAX, al activar la sincronización, los datos (nombre, ID, estadísticas, frecuencia cardíaca, peso, RPE, notas, tripulación, clima/mareas, rutas GPS simplificadas, comentarios, tareas y correos de entrenadores web) se guardan en Cloudflare D1 y se comparten en el equipo.
+        Tras cancelar o degradar, después de 30 días de gracia, el equipo puede pasar a solo lectura o eliminarse miembros excedentes. Puedes borrar tu cuenta del servidor en Ajustes.
+
+        [6.2 Copia en iCloud]
+        Tus registros personales (incluidas rutas GPS) pueden guardarse en tu iCloud Drive sin acceso del desarrollador.
+
+        [6.3 Suscripciones]
+        Los planes (Pro, Manager, Team, MAX) se renuevan automáticamente mediante StoreKit 2 salvo cancelación 24 h antes del vencimiento, bajo los términos y el EULA estándar de Apple.
+        """, .italian: """
+        I dati sono salvati localmente e possono essere conservati tramite iCloud o sincronizzazione di team. Non rispondiamo di eventuali perdite.
+
+        [6.1 Gestione team e Portale Web]
+        Con i piani Team e MAX, i dati sincronizzati (nome, ID, statistiche, frequenza cardiaca, peso, RPE, note, equipaggio, meteo/marea, percorsi GPS ridotti, feedback, obiettivi ed email dei coach web) sono archiviati su Cloudflare D1 e condivisi nel team.
+        Dopo disdetta o downgrade, trascorsi 30 giorni di grazia, il team può passare in sola lettura o rimuovere i membri in eccesso. Puoi eliminare il tuo account server dalle Impostazioni.
+
+        [6.2 Backup iCloud]
+        I dati personali (percorsi GPS inclusi) possono essere salvati su iCloud Drive senza accesso da parte dello sviluppatore.
+
+        [6.3 Abbonamenti]
+        I piani (Pro, Manager, Team, MAX) si rinnovano automaticamente tramite StoreKit 2 salvo disdetta 24 ore prima della scadenza, secondo i termini Apple e l'EULA standard Apple.
+        """, .chineseSimplified: """
+        训练记录默认保存在设备本地，可通过 iCloud 备份或团队同步保留数据。对于数据丢失或损坏，开发方不承担责任。
+
+        [6.1 团队管理与网页门户]
+        Team 及 MAX 方案开启同步后，数据（显示名、用户 ID、数值统计、心率、体重、RPE、备注、标签、艇员配置、天气/潮汐快照、抽稀 GPS 轨迹、反馈、任务及网页教练邮箱等）将保存至 Cloudflare D1 并在团队内共享。
+        取消或降级方案后，自到期起通常经 30 天宽限期，团队可能转为只读归档或自动清理超额成员。用户可在设置中删除服务器账号与共享数据。
+
+        [6.2 iCloud 备份]
+        个人记录（含 GPS 轨迹）可备份至个人 iCloud Drive，开发者无法访问。
+
+        [6.3 订阅服务]
+        付费方案（Pro、Manager、Team、MAX）通过 App Store（StoreKit 2）自动续订，除非在到期前至少 24 小时取消。购买与退款适用 Apple 条款及标准 EULA。
+        """, .korean: """
+        훈련 기록은 기본적으로 기기에 저장되며 iCloud 백업 또는 팀 동기화로 보존할 수 있습니다. 데이터 소실에 대해 당사는 책임을 지지 않습니다.
+
+        [6.1 팀 관리 및 웹 포털]
+        Team·MAX 요금제에서 동기화를 켜면 기록(이름, ID, 수치 통계, 심박수, 체중, RPE, 메모, 크루, 날씨/조류 스냅샷, 간추린 GPS 경로, 피드백, 과제, 웹 코치 이메일 등)이 Cloudflare D1에 저장되어 팀 내 공유됩니다.
+        해지 또는 하향 조정 시 만료 후 원칙적으로 30일 유예 기간 뒤 읽기 전용 전환 또는 초과 멤버 정리가 이루어집니다. 설정에서 서버 계정·공유 데이터를 삭제할 수 있습니다.
+
+        [6.2 iCloud 백업]
+        개인 기록(GPS 경로 포함)은 개인 iCloud Drive에 백업할 수 있으며 개발자는 접근할 수 없습니다.
+
+        [6.3 구독 안내]
+        유료 요금제(Pro, Manager, Team, MAX)는 StoreKit 2를 통해 기간 종료 24시간 전까지 해지하지 않으면 자동 갱신되며 Apple 약관 및 표준 EULA가 적용됩니다.
         """],
-        "Term_7_Title": [.japanese: "7. 禁止事項", .english: "7. Prohibited Matters"],
+        "Term_7_Title": [
+            .japanese: "7. 禁止事項",
+            .english: "7. Prohibited Conduct",
+            .german: "7. Unzulässige Handlungen",
+            .french: "7. Comportements interdits",
+            .spanish: "7. Conductas prohibidas",
+            .italian: "7. Comportamenti vietati",
+            .chineseSimplified: "7. 禁止行为",
+            .korean: "7. 금지 사항"
+        ],
         "Term_7_Content": [.japanese: """
-        ユーザーは、本アプリの利用に際し以下の行為を行ってはなりません。
-        •  本アプリの目的とは異なった利用
-        •  他者の権利・安全を侵害する行為
-        •  法令または公序良俗に反する行為
-        •  本アプリの運営を妨害する行為
-        •  本アプリの解析、改変、リバースエンジニアリングを目的とした行為
+        ユーザーは、本サービスの利用に際し以下の行為を行ってはなりません。
+        • 本サービスの目的とは異なった利用
+        • 他者の権利・プライバシー・安全を侵害する行為
+        • 法令または公序良俗に反する行為
+        • 本サービスの運営・サーバー・ネットワークを妨害し、過度な負荷を与える行為
+        • 不正アクセス、認証情報の不正利用、他チームデータの無断取得を試みる行為
+        • 本アプリの解析、改変、リバースエンジニアリング、または公開ソースコードの無断複製・再配布・類似アプリの作成等、ライセンス条件に反する行為
         """, .english: """
-        Users must not perform the following:
-        • Use for purposes other than intended.
-        • Infringing on the rights or safety of others.
-        • Actions against laws or public order.
-        • Interfering with the App's operation.
-        • Analysis, modification, or reverse engineering of the App.
+        Users must not engage in the following conduct:
+        • Using the Service for unintended purposes
+        • Infringing upon the rights, privacy, or safety of others
+        • Violating applicable laws or public order
+        • Interfering with operations or overloading servers/networks
+        • Attempting unauthorized access, credential misuse, or retrieval of other teams' data
+        • Reverse-engineering the App, or reproducing, redistributing, or creating derivative apps from the published source code against its license terms
+        """, .german: """
+        Untersagt sind insbesondere:
+        • Zweckentfremdete Nutzung
+        • Verletzung von Rechten, Privatsphäre oder Sicherheit Dritter
+        • Gesetzes- oder Sittenverstöße
+        • Störung des Betriebs oder Überlastung von Servern
+        • Unbefugter Zugriff oder Abruf fremder Teamdaten
+        • Reverse Engineering sowie lizenzwidrige Vervielfältigung, Weiterverbreitung oder Erstellung abgeleiteter Apps aus dem Quellcode
+        """, .french: """
+        Il est interdit de :
+        • Détourner le Service de son objet
+        • Porter atteinte aux droits, à la vie privée ou à la sécurité d'autrui
+        • Enfreindre la loi ou l'ordre public
+        • Perturber le fonctionnement ou surcharger les serveurs
+        • Tenter un accès non autorisé ou consulter les données d'une autre équipe
+        • Décompiler l'Application ou reproduire/redistribuer/dériver le code source publié hors licence
+        """, .spanish: """
+        Queda prohibido:
+        • Usar el Servicio con fines distintos a los previstos
+        • Vulnerar derechos, privacidad o seguridad de terceros
+        • Infringir leyes o el orden público
+        • Interferir en la operación o sobrecargar servidores
+        • Intentar accesos no autorizados o consultar datos de otros equipos
+        • Realizar ingeniería inversa o reproducir, redistribuir o crear apps derivadas del código fuente incumpliendo su licencia
+        """, .italian: """
+        È vietato:
+        • Usare il Servizio per scopi impropri
+        • Violare diritti, privacy o sicurezza altrui
+        • Violare leggi o ordine pubblico
+        • Interferire con il servizio o sovraccaricare i server
+        • Tentare accessi non autorizzati o acquisire dati di altri team
+        • Decompilare l'App o riprodurre, ridistribuire o creare app derivate dal codice sorgente violando la licenza
+        """, .chineseSimplified: """
+        用户不得从事以下行为：
+        • 将本服务用于与原定目的不符的用途
+        • 侵害他人合法权益、隐私或安全
+        • 违反法律法规或公序良俗
+        • 妨碍运营或对服务器/网络施加过度负荷
+        • 尝试未授权访问或擅自获取其他团队数据
+        • 对应用进行逆向工程，或违反许可擅自复制、再分发公开源码及制作类似应用
+        """, .korean: """
+        사용자는 다음 행위를 해서는 안 됩니다:
+        • 서비스 목적 외 사용
+        • 타인의 권리·프라이버시·안전 침해
+        • 법령 또는 공서양속 위반
+        • 서비스 운영 방해 또는 서버 과부하 유발
+        • 무단 접근 또는 타 팀 데이터 무단 취득 시도
+        • 앱 역설계 및 라이선스를 위반한 공개 소스 코드의 무단 복제·재배포·유사 앱 제작
         """],
-        "Term_8_Title": [.japanese: "8. 免責事項", .english: "8. Disclaimer"],
+        "Term_8_Title": [
+            .japanese: "8. 免責事項",
+            .english: "8. Disclaimers",
+            .german: "8. Haftungsausschluss",
+            .french: "8. Exclusion de responsabilité",
+            .spanish: "8. Exención de responsabilidad",
+            .italian: "8. Esclusione di responsabilità",
+            .chineseSimplified: "8. 免责声明",
+            .korean: "8. 면책 조항"
+        ],
         "Term_8_Content": [.japanese: """
-        本アプリの利用は、ユーザー自身の責任において行われるものとします。
-        本アプリ内容の正確性・完全性・有用性について、当方は保証しません。
-        本アプリの利用により生じたいかなる損害についても、当方は責任を負いません。
-        SOS機能は、補助的な機能であり、警察・消防等への緊急通報手段を代替するものではありません。
-        本機能の作動遅延、未作動、通知未達等により生じたいかなる損害についても、当方は責任を負いません。
+        本サービスの利用はユーザー自身の責任で行われ、計測値・計算結果・表示内容の正確性・完全性・有用性を保証せず、生じたいかなる損害についても責任を負いません。
+        • SOS機能：緊急連絡先登録時のみ利用可能。1.5秒長押し後のSMS送信で位置・名前・バッテリー・時刻を送信します。警察・消防等への緊急通報を代替するものではなく、遅延・未作動・未達の責任を負いません。
+        • レースでの使用：通信機器持ち込み規則に抵触する可能性があるため、公式レースでは競技規則準拠のレート計をご使用ください。
+        • 気象・潮汐情報：外部公開APIに基づく参考情報であり、出艇可否等は現地状況を確認の上、自己責任で判断してください。
         """, .english: """
-        Use of the App is at the user's own responsibility.
-        We do not guarantee the accuracy, completeness, or usefulness of the App content.
-        We are not liable for any damages resulting from using the App.
-        The SOS function is supplementary and does not replace emergency reporting (police, fire).
-        We are not liable for damages due to delays, failures, or missed notifications of this function.
+        Use of the Service is at your own risk. We make no warranties regarding accuracy, completeness, or usefulness, and assume no liability for any damages.
+        • SOS Feature: Requires emergency contact setup. Holding for 1.5s and sending SMS transmits location, name, battery, and time. It is auxiliary and does not replace emergency services; we are not liable for delays, failures, or missed messages.
+        • Official Races: Carrying a smartphone may violate communication device rules; use a rule-compliant meter in official regattas.
+        • Weather & Tide: Forecast data from public APIs is for reference only; verify local conditions at your own responsibility.
+        """, .german: """
+        Die Nutzung erfolgt auf eigene Gefahr ohne Gewähr für Richtigkeit oder Vollständigkeit und ohne Haftung für Schäden.
+        • SOS-Funktion: Erfordert Notfallkontakt; 1,5 Sek. halten sendet Position, Name, Akku und Zeit per SMS. Ersetzt keinen Notruf; keine Haftung bei Verzögerung oder Ausfall.
+        • Wettkämpfe: Smartphones können gegen Regattaregeln verstoßen; nutzen Sie zugelassene Messgeräte.
+        • Wetter & Gezeiten: API-Vorhersagen sind unverbindliche Richtwerte; prüfen Sie stets die Lage vor Ort.
+        """, .french: """
+        Utilisation à vos propres risques sans garantie d'exactitude ni responsabilité pour tout dommage.
+        • Fonction SOS : nécessite un contact d'urgence ; un appui de 1,5 s envoie position, nom, batterie et heure par SMS. Ne remplace pas les secours officiels ; aucune responsabilité en cas de retard ou d'échec.
+        • Régates officielles : un smartphone peut enfreindre le règlement ; utilisez un appareil homologué.
+        • Météo et marées : données indicatives issues d'API publiques ; vérifiez toujours les conditions locales.
+        """, .spanish: """
+        El uso es bajo tu responsabilidad, sin garantías de exactitud ni responsabilidad por daños.
+        • Función SOS: requiere contacto de emergencia; mantener 1,5 s envía ubicación, nombre, batería y hora por SMS. No sustituye a emergencias oficiales; sin responsabilidad por retrasos o fallos.
+        • Regatas oficiales: el uso de un móvil puede infringir normas; utiliza medidores homologados.
+        • Clima y mareas: datos referenciales de API públicas; verifica siempre las condiciones locales.
+        """, .italian: """
+        L'uso avviene a proprio rischio, senza garanzie di accuratezza né responsabilità per danni.
+        • Funzione SOS: richiede contatto di emergenza; premendo 1,5 s invia posizione, nome, batteria e ora via SMS. Non sostituisce i soccorsi ufficiali; nessuna responsabilità per ritardi o mancati invii.
+        • Regate ufficiali: portare uno smartphone può violare i regolamenti; usa strumenti conformi.
+        • Meteo e maree: dati indicativi da API pubbliche; verifica sempre le condizioni reali sul posto.
+        """, .chineseSimplified: """
+        使用本服务风险自负，我们不对测量与计算结果的准确性或有用性作保证，也不承担任何损害责任。
+        • SOS 功能：需先设置紧急联系人，长按 1.5 秒发送包含位置、姓名、电量及时间的短信。仅为辅助工具，不能替代官方报警，不承担延迟或未送达责任。
+        • 正式比赛：携带手机可能违反通讯设备规定，比赛请使用合规设备。
+        • 天气与潮汐：源自外部公开 API 仅供参考，请确认现场情况后自行判断出艇。
+        """, .korean: """
+        서비스 이용은 본인 책임이며 정확성·완전성을 보증하지 않고 어떠한 손해에도 책임을 지지 않습니다.
+        • SOS 기능: 긴급 연락처 설정 시 이용 가능하며 1.5초 길게 눌러 SMS로 위치·이름·배터리·시각을 전송합니다. 공식 긴급 신고를 대체하지 않으며 지연·미작동 책임을 지지 않습니다.
+        • 공식 경기: 스마트폰 지참이 규정 위반이 될 수 있으므로 규격 기기를 사용하십시오.
+        • 날씨·조류: 외부 공개 API 기반 참고 정보이므로 현장 확인 후 본인 책임으로 판단하십시오.
         """],
-        "Term_9_Title": [.japanese: "9. サービス内容の変更・終了", .english: "9. Changes/Termination of Service"],
+        "Term_9_Title": [
+            .japanese: "9. サービス内容の変更・終了",
+            .english: "9. Changes to and Termination of Service",
+            .german: "9. Änderung und Einstellung des Dienstes",
+            .french: "9. Modification et arrêt du service",
+            .spanish: "9. Modificación y finalización del servicio",
+            .italian: "9. Modifiche e cessazione del servizio",
+            .chineseSimplified: "9. 服务内容的变更与终止",
+            .korean: "9. 서비스 내용 변경 및 종료"
+        ],
         "Term_9_Content": [.japanese: """
-        開発者はユーザーへの事前通知なく、本アプリの内容を変更または提供を終了することがあります。
+        開発者はユーザーへの事前通知なく、本サービスの内容を変更または提供を終了することがあります。
         """, .english: """
-        The developer may change or terminate App content/provision without prior notice.
+        The developer reserves the right to modify the content of the Service or discontinue its provision at any time without prior notice to users.
+        """, .german: """
+        Der Entwickler kann den Dienst jederzeit ohne vorherige Ankündigung ändern oder einstellen.
+        """, .french: """
+        Le développeur peut modifier ou interrompre le Service à tout moment sans préavis.
+        """, .spanish: """
+        El desarrollador puede modificar o finalizar el Servicio en cualquier momento sin previo aviso.
+        """, .italian: """
+        Lo sviluppatore può modificare o interrompere il Servizio in qualsiasi momento senza preavviso.
+        """, .chineseSimplified: """
+        开发者可在不事先通知用户的情况下变更本服务内容或终止提供服务。
+        """, .korean: """
+        개발자는 사전 통지 없이 본 서비스 내용을 변경하거나 제공을 종료할 수 있습니다.
         """],
-        "Term_10_Title": [.japanese: "10. 規約の変更", .english: "10. Changes to Terms"],
+        "Term_10_Title": [
+            .japanese: "10. 規約の変更",
+            .english: "10. Modification of Terms",
+            .german: "10. Änderungen der Nutzungsbedingungen",
+            .french: "10. Modification des conditions",
+            .spanish: "10. Cambios en los términos",
+            .italian: "10. Modifiche ai termini",
+            .chineseSimplified: "10. 条款的变更",
+            .korean: "10. 약관의 변경"
+        ],
         "Term_10_Content": [.japanese: """
-        本規約は、必要に応じて変更されることがあります。
-        変更後の規約は、本アプリ内または適切な方法で周知された時点から効力を生じます。
+        本規約は、必要に応じて変更されることがあります。変更後の規約は、本アプリ内またはサポートページ等で周知された時点から効力を生じます。
         """, .english: """
-        These Terms may be changed as needed.
-        Revised Terms take effect once announced within the App or via appropriate methods.
+        These Terms may be revised when necessary. Revised Terms take effect from the time they are announced within the App, on the support site, or by other appropriate means.
+        """, .german: """
+        Diese Bedingungen können bei Bedarf geändert werden und treten mit der Bekanntgabe in der App oder auf der Support-Seite in Kraft.
+        """, .french: """
+        Ces Conditions peuvent être révisées et prennent effet dès leur publication dans l'Application ou sur le site d'assistance.
+        """, .spanish: """
+        Estos Términos pueden modificarse cuando sea necesario y entran en vigor al anunciarse en la app o página de soporte.
+        """, .italian: """
+        I presenti Termini possono essere aggiornati ed entrano in vigore dalla pubblicazione nell'App o sul sito di supporto.
+        """, .chineseSimplified: """
+        本条款可根据需要进行修订，自在本应用内或支持页面公告之时起生效。
+        """, .korean: """
+        본 약관은 필요 시 변경될 수 있으며 앱 또는 지원 페이지를 통해 공지된 시점부터 효력이 발생합니다.
         """],
-        "Term_11_Title": [.japanese: "11. 準拠法・裁判管轄", .english: "11. Governing Law/Jurisdiction"],
+        "Term_11_Title": [
+            .japanese: "11. 準拠法・裁判管轄",
+            .english: "11. Governing Law and Jurisdiction",
+            .german: "11. Anwendbares Recht und Gerichtsstand",
+            .french: "11. Droit applicable et juridiction",
+            .spanish: "11. Ley aplicable y jurisdicción",
+            .italian: "11. Legge applicabile e foro competente",
+            .chineseSimplified: "11. 适用法律与管辖法院",
+            .korean: "11. 준거법 및 재판 관할"
+        ],
         "Term_11_Content": [.japanese: """
-        本規約の解釈にあたっては、日本法を準拠法とします。本アプリに関して紛争が生じた場合には、当方の所在地を管轄する裁判所を専属的合意管轄とします。
+        本規約の解釈にあたっては、日本法を準拠法とします。本サービスに関して紛争が生じた場合には、当方の所在地を管轄する裁判所を専属的合意管轄とします。
         """, .english: """
-        These Terms are governed by Japanese law. Any disputes regarding the App shall fall under the exclusive jurisdiction of the court overseeing the developer's location.
+        These Terms shall be governed by and construed in accordance with the laws of Japan. Any dispute arising in connection with the Service shall be subject to the exclusive jurisdiction of the court having jurisdiction over the developer's place of residence.
+        """, .german: """
+        Es gilt japanisches Recht. Ausschließlicher Gerichtsstand ist das Gericht am Wohnsitz des Entwicklers.
+        """, .french: """
+        Les présentes Conditions sont régies par le droit japonais, sous la compétence exclusive du tribunal du domicile du développeur.
+        """, .spanish: """
+        Estos Términos se rigen por las leyes de Japón bajo la jurisdicción exclusiva del tribunal del domicilio del desarrollador.
+        """, .italian: """
+        I presenti Termini sono regolati dalla legge giapponese con foro esclusivo del domicilio dello sviluppatore.
+        """, .chineseSimplified: """
+        本条款以日本法律为准据法，相关争议以开发方所在地管辖法院为专属合意管辖法院。
+        """, .korean: """
+        본 약관은 일본법을 준거법으로 하며 분쟁 시 개발자 소재지 관할 법원을 전속 합의 관할로 합니다.
         """],
         
         // MARK: - Splash View
@@ -498,8 +921,8 @@ class LocalizationManager: ObservableObject {
         // MARK: - Sort Order
         "Sort_Date_Desc": [.japanese: "日付（新しい順）", .english: "Date (Newest)", .german: "Datum (Neueste)", .french: "Date (Récent)", .spanish: "Fecha (Más reciente)", .italian: "Data (Più recente)", .chineseSimplified: "日期（最新）", .korean: "날짜 (최신순)"],
         "Sort_Date_Asc": [.japanese: "日付（古い順）", .english: "Date (Oldest)", .german: "Datum (Älteste)", .french: "Date (Ancien)", .spanish: "Fecha (Más antiguo)", .italian: "Data (Più vecchio)", .chineseSimplified: "日期（最旧）", .korean: "날짜 (오래된순)"],
-        "Sort_Dist_Desc": [.japanese: "距離（短い順）", .english: "Dist (Shortest)", .german: "Distanz (Kürzeste)", .french: "Distance (Plus courte)", .spanish: "Distancia (Más corta)", .italian: "Distanza (Più corta)", .chineseSimplified: "距离（最短）", .korean: "거리 (짧은순)"],
-        "Sort_Duration_Desc": [.japanese: "時間（短い順）", .english: "Time (Shortest)", .german: "Zeit (Kürzeste)", .french: "Temps (Plus court)", .spanish: "Tiempo (Más corto)", .italian: "Tempo (Più corto)", .chineseSimplified: "时间（最短）", .korean: "시간 (짧은순)"],
+        "Sort_Dist_Desc": [.japanese: "距離（長い順）", .english: "Dist (Longest)", .german: "Distanz (Längste)", .french: "Distance (Plus longue)", .spanish: "Distancia (Más larga)", .italian: "Distanza (Più lunga)", .chineseSimplified: "距离（最长）", .korean: "거리 (긴순)"],
+        "Sort_Duration_Desc": [.japanese: "時間（長い順）", .english: "Time (Longest)", .german: "Zeit (Längste)", .french: "Temps (Plus long)", .spanish: "Tiempo (Más largo)", .italian: "Tempo (Più lungo)", .chineseSimplified: "时间（最长）", .korean: "시간 (긴순)"],
         
         // MARK: - Credits
         "Special Thanks": [.japanese: "協力者", .english: "Special Thanks", .german: "Danksagungen", .french: "Remerciements", .spanish: "Agradecimientos", .italian: "Ringraziamenti", .chineseSimplified: "特别感谢", .korean: "특별 감사"],
@@ -536,7 +959,7 @@ class LocalizationManager: ObservableObject {
         // MARK: - Sharing & Import
         "About Export Formats": [.japanese: "出力形式について", .english: "About Export Formats", .german: "Exportformate", .french: "Formats d'export", .spanish: "Formatos de exportación", .italian: "Formati di esportazione", .chineseSimplified: "导出格式说明", .korean: "내보내기 형식 안내"],
         "rowpilot_desc": [.japanese: "【.rowpilot形式】\nRowPilotアプリ間で完全なデータを共有するための専用形式です。グラフ用の時系列データ（ストロークごとの情報）や位置情報、クルー情報などが全て含まれます。他の端末のRowPilotアプリへデータ移行・インポートしたい場合に選択してください。", .english: "[.rowpilot format]\nA proprietary format for sharing complete data between RowPilot apps. It includes all time-series data for graphs (stroke-by-stroke info), location data, and crew details. Choose this if you want to import/transfer data to RowPilot on another device.", .german: "[.rowpilot Format]\nEigenformat für vollständige Datenfreigabe zwischen RowPilot-Apps.", .french: "[Format .rowpilot]\nFormat propriétaire pour partager toutes les données entre apps RowPilot.", .spanish: "[Formato .rowpilot]\nFormato propietario para compartir datos completos entre apps RowPilot.", .italian: "[Formato .rowpilot]\nFormato proprietario per condividere dati completi tra le app RowPilot.", .chineseSimplified: "【.rowpilot格式】\nRowPilot应用间共享完整数据的专用格式。", .korean: "[.rowpilot 형식]\nRowPilot 앱 간 완전한 데이터를 공유하기 위한 전용 형식입니다."],
-        "csv_desc": [.japanese: "【.csv形式 (RowPilot MAX限定)】\nExcelやGoogleスプレッドシートなどの表計算ソフトで管理するための一般的な形式です。日付、時間、距離、平均ペース、平均SPM、デバイス情報、メモなどのサマリーのみが保存されます。PC等で複数の練習データを一覧化して管理したい場合に適しています。", .english: "[.csv format (RowPilot MAX only)]\nA standard format for managing data in spreadsheets like Excel or Google Sheets. It saves only the workout summary (date, duration, distance, average pace, SPM, device info, and notes). Best for logging and tracking multiple records on a computer.", .german: "[.csv Format (nur MAX)]\nStandardformat für Tabellenkalkulationen. Nur Zusammenfassung.", .french: "[Format .csv (MAX uniquement)]\nFormat standard pour tableurs. Résumé uniquement.", .spanish: "[Formato .csv (solo MAX)]\nFormato estándar para hojas de cálculo. Solo resumen.", .italian: "[Formato .csv (solo MAX)]\nFormato standard per fogli di calcolo. Solo riepilogo.", .chineseSimplified: "【.csv格式 (仅限RowPilot MAX)】\n用于Excel等电子表格的通用格式。仅保存摘要。", .korean: "[.csv 형식 (RowPilot MAX 전용)]\nExcel 등 스프레드시트용 범용 형식. 요약만 저장됩니다."],
+        "csv_desc": [.japanese: "【.csv形式 (RowPilot MAX限定)】\nExcelやGoogleスプレッドシートなどの表計算ソフトで管理・分析するための一般的な形式です。日付、時間、距離、平均ペース、平均SPM、平均ワット、デバイス情報、メモなどのサマリーに加え、単体記録では時系列データも出力されます。", .english: "[.csv format (RowPilot MAX only)]\nA standard format for managing and analyzing data in spreadsheets like Excel or Google Sheets. Includes workout summary (date, duration, distance, average pace, SPM, average watt, device info, notes) as well as time-series data for individual records.", .german: "[.csv Format (nur MAX)]\nStandardformat für Tabellenkalkulationen mit Zusammenfassung und Zeitreihendaten.", .french: "[Format .csv (MAX uniquement)]\nFormat standard pour tableurs incluant résumé et données chronologiques.", .spanish: "[Formato .csv (solo MAX)]\nFormato estándar para hojas de cálculo con resumen y datos de series temporales.", .italian: "[Formato .csv (solo MAX)]\nFormato standard per fogli di calcolo con riepilogo e serie temporali.", .chineseSimplified: "【.csv格式 (仅限RowPilot MAX)】\n用于Excel等电子表格的通用格式，包含摘要及时间序列数据。", .korean: "[.csv 형식 (RowPilot MAX 전용)]\nExcel 등 스프레드시트용 범용 형식. 요약 및 시계열 데이터가 저장됩니다."],
         "Share RowPilot Data (.rowpilot)": [.japanese: "RowPilotデータとして共有 (.rowpilot)", .english: "Share RowPilot Data (.rowpilot)", .german: "RowPilot-Daten teilen (.rowpilot)", .french: "Partager données RowPilot (.rowpilot)", .spanish: "Compartir datos RowPilot (.rowpilot)", .italian: "Condividi dati RowPilot (.rowpilot)", .chineseSimplified: "共享RowPilot数据 (.rowpilot)", .korean: "RowPilot 데이터 공유 (.rowpilot)"],
         "Export CSV (.csv)": [.japanese: "CSV形式でエクスポート (.csv)", .english: "Export CSV (.csv)", .german: "CSV exportieren (.csv)", .french: "Exporter CSV (.csv)", .spanish: "Exportar CSV (.csv)", .italian: "Esporta CSV (.csv)", .chineseSimplified: "导出CSV (.csv)", .korean: "CSV 내보내기 (.csv)"],
         "Export CSV (.csv) 👑": [.japanese: "CSV形式でエクスポート (.csv) 👑", .english: "Export CSV (.csv) 👑", .german: "CSV exportieren (.csv) 👑", .french: "Exporter CSV (.csv) 👑", .spanish: "Exportar CSV (.csv) 👑", .italian: "Esporta CSV (.csv) 👑", .chineseSimplified: "导出CSV (.csv) 👑", .korean: "CSV 내보내기 (.csv) 👑"],
@@ -1006,6 +1429,51 @@ class LocalizationManager: ObservableObject {
         "※これを利用するにはRowPilot Pro以上のサブスクリプション登録が必要です（Proは最大4台、Manager以上は最大10台）。": [.japanese: "※これを利用するにはRowPilot Pro以上のサブスクリプション登録が必要です（Proは最大4台、Manager以上は最大10台）。", .english: "Requires RowPilot Pro or above (Pro: up to 4, Manager+: up to 10)."],
         "ForceCurveの可視化や全国潮位の任意選択、PM5最大4台の同時制御、ゴーストレース機能など、本格的なトレーニングをサポートする上位プランです。": [.japanese: "ForceCurveの可視化や全国潮位の任意選択、PM5最大4台の同時制御、ゴーストレース機能など、本格的なトレーニングをサポートする上位プランです。", .english: "Premium plan for serious athletes, including ForceCurve visualization, arbitrary nationwide tide selection, multi-PM5 control up to 4 devices, and ghost racing."],
         "Proプランの全機能に加え、PM5最大10台の同時接続や記録共有など、指導者向けのモニタリング機能を開放するプランです。": [.japanese: "Proプランの全機能に加え、PM5最大10台の同時接続や記録共有など、指導者向けのモニタリング機能を開放するプランです。", .english: "Includes all Pro features, plus multi-PM5 connection up to 10 devices and workout sharing for coaches."],
+        "Heart Rate Sensor": [.japanese: "心拍センサー", .english: "Heart Rate Sensor"],
+        "Heart Rate": [.japanese: "心拍数", .english: "Heart Rate"],
+        "Avg HR": [.japanese: "平均心拍", .english: "Avg HR"],
+        "Max HR": [.japanese: "最大心拍", .english: "Max HR"],
+        "Not Connected": [.japanese: "未接続", .english: "Not Connected"],
+        "Max 50 Intervals Reached": [.japanese: "最大50インターバルに達しました", .english: "Max 50 Intervals Reached"],
+        "接続済み": [.japanese: "接続済み", .english: "Connected"],
+        "接続中...": [.japanese: "接続中...", .english: "Connecting..."],
+        "未接続": [.japanese: "未接続", .english: "Not Connected"],
+        "接続": [.japanese: "接続", .english: "Connect"],
+        "スキャン停止": [.japanese: "スキャン停止", .english: "Stop Scan"],
+        "心拍センサーをスキャン": [.japanese: "心拍センサーをスキャン", .english: "Scan Heart Rate Sensors"],
+        "検出された心拍センサー": [.japanese: "検出された心拍センサー", .english: "Discovered Heart Rate Sensors"],
+        "付近のBLE心拍計(0x180D)を検索中...": [.japanese: "付近のBLE心拍計(0x180D)を検索中...", .english: "Searching for nearby BLE HR sensors (0x180D)..."],
+        "スキャンを開始してセンサーを選択してください": [.japanese: "スキャンを開始してセンサーを選択してください", .english: "Start scanning and select a heart rate sensor."],
+        "切断して記憶を解除": [.japanese: "切断して記憶を解除", .english: "Disconnect & Forget"],
+        "BLE心拍センサーをiPhoneへ直接接続できます（PM5へ接続済みのセンサー値も自動読取します）": [.japanese: "BLE心拍センサーをiPhoneへ直接接続できます（PM5へ接続済みのセンサー値も自動読取します）", .english: "Connect a BLE heart rate sensor directly to iPhone (PM5-paired HR data is also read automatically)."],
+        "PM5との接続が切断されました": [.japanese: "PM5との接続が切断されました", .english: "PM5 Disconnected"],
+        "PM5との接続が切れました。ここまでの記録を保存できます。": [.japanese: "PM5との接続が切れました。ここまでの記録を保存できます。", .english: "Connection to the PM5 was lost. You can still save your recorded workout."],
+        "さらに読み込む": [.japanese: "さらに読み込む", .english: "Load More"],
+        "SOS Alarm Active": [.japanese: "SOS警報鳴動中", .english: "SOS Alarm Active"],
+        "Stop SOS": [.japanese: "SOS停止", .english: "Stop SOS"],
+        "Unknown": [.japanese: "不明", .english: "Unknown"],
+        "SOS Location": [.japanese: "SOS位置情報", .english: "SOS Location"],
+        "Interval": [.japanese: "インターバル", .english: "Interval"],
+        "Syncing...": [.japanese: "同期中...", .english: "Syncing..."],
+        "Retry": [.japanese: "再試行", .english: "Retry"],
+        "View Details": [.japanese: "詳細を見る", .english: "View Details"],
+        "Additional Info": [.japanese: "追加情報", .english: "Additional Info"],
+        "Saved": [.japanese: "保存済", .english: "Saved"],
+        "Avg Power": [.japanese: "平均パワー", .english: "Avg Power"],
+        "Max connection limit is %d devices": [.japanese: "最大接続台数は%d台までです", .english: "Max connection limit is %d devices"],
+        "進行中のダッシュボードに戻る": [.japanese: "進行中のダッシュボードに戻る", .english: "Return to Active Dashboard"],
+        "計測データを保持したまま画面を再開します": [.japanese: "計測データを保持したまま画面を再開します", .english: "Resume without losing workout progress"],
+        "個人1:1接続中のPM5があります": [.japanese: "個人1:1接続中のPM5があります", .english: "A PM5 is currently connected in 1:1 mode"],
+        "1対1接続中のPM5はBluetoothスキャンに表示されません。複数台モードで使用するには一度解除してください。": [.japanese: "1対1接続中のPM5はBluetoothスキャンに表示されません。複数台モードで使用するには一度解除してください。", .english: "A PM5 connected in 1:1 mode will not appear in scan results. Disconnect it first to use multi-PM5 mode."],
+        "1:1接続を解除してスキャン": [.japanese: "1:1接続を解除してスキャン", .english: "Disconnect 1:1 & Scan"],
+        "セッション全体を一括CSVエクスポート": [.japanese: "セッション全体を一括CSVエクスポート", .english: "Export Entire Session as CSV"],
+        "未保存のデータがあります": [.japanese: "未保存のデータがあります", .english: "Unsaved Workout Data"],
+        "破棄してメニューを変更": [.japanese: "破棄してメニューを変更", .english: "Discard & Change Workout"],
+        "現在のワークアウト結果はまだ保存されていません。メニューを変更すると現在の計測データがリセットされます。": [.japanese: "現在のワークアウト結果はまだ保存されていません。メニューを変更すると現在の計測データがリセットされます。", .english: "Current workout results are not saved. Changing the workout will reset current metrics."],
+        "結果を保存済みです。同じメニューをもう一度開始しますか？": [.japanese: "結果を保存済みです。同じメニューをもう一度開始しますか？", .english: "Results are already saved. Start the same workout again?"],
+        "この端末ではSMSを送信できません": [.japanese: "この端末ではSMSを送信できません", .english: "SMS is not available on this device"],
+        "位置情報メッセージをコピー": [.japanese: "位置情報メッセージをコピー", .english: "Copy SOS Message"],
+        "計測距離が0mの短いセッションです。保存しますか？": [.japanese: "計測距離が0mの短いセッションです。保存しますか？", .english: "This session has 0m distance. Do you still want to save it?"],
     ]
 
     

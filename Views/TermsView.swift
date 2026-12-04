@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct TermsView: View {
+    @ObservedObject private var localizationManager = LocalizationManager.shared
+
     var body: some View {
         ZStack {
             Theme.background.ignoresSafeArea()
@@ -29,7 +31,6 @@ struct TermsView: View {
                     TermSection(title: "Term_4_Title".localized, content: "Term_4_Content".localized)
                     
                     TermSection(title: "Term_5_Title".localized, content: "Term_5_Content".localized)
-
                     
                     TermSection(title: "Term_6_Title".localized, content: "Term_6_Content".localized)
                     
@@ -42,6 +43,45 @@ struct TermsView: View {
                     TermSection(title: "Term_10_Title".localized, content: "Term_10_Content".localized)
                     
                     TermSection(title: "Term_11_Title".localized, content: "Term_11_Content".localized)
+
+                    // Web Links
+                    VStack(spacing: 12) {
+                        Link(destination: localizationManager.language.webTermsURL) {
+                            HStack {
+                                Image(systemName: "doc.text")
+                                Text("Open Web Terms".localized)
+                                Spacer()
+                                Image(systemName: "arrow.up.right.square")
+                                    .font(.caption)
+                            }
+                            .foregroundColor(Theme.accent)
+                            .padding()
+                            .background(Theme.cardBackground)
+                            .cornerRadius(12)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12)
+                                    .stroke(Color.white.opacity(0.1), lineWidth: 1)
+                            )
+                        }
+
+                        Link(destination: localizationManager.language.webPrivacyPolicyURL) {
+                            HStack {
+                                Image(systemName: "lock.shield")
+                                Text("Privacy Policy".localized)
+                                Spacer()
+                                Image(systemName: "arrow.up.right.square")
+                                    .font(.caption)
+                            }
+                            .foregroundColor(Theme.accent)
+                            .padding()
+                            .background(Theme.cardBackground)
+                            .cornerRadius(12)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12)
+                                    .stroke(Color.white.opacity(0.1), lineWidth: 1)
+                            )
+                        }
+                    }
                     
                     // Footer Spacing
                     Color.clear.frame(height: 40)

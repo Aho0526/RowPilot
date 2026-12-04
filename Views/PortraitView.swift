@@ -21,7 +21,10 @@ struct PortraitView: View {
     
     // Observe Settings
     @ObservedObject var settingsManager = SettingsManager.shared
+    @ObservedObject private var hrSensorManager = HeartRateSensorManager.shared
     @State private var showingRowModeSettings = false
+    @State private var showingHRSensorSheet = false
+    @State private var wasRecordingBeforeSaveAlert = false
 
     // UIスロット設定の保存 (UserDefaults / AppStorage)
     @AppStorage("rowModePortraitLeftMetric") private var leftMetricRaw: String = RowModeMetric.distance.rawValue
@@ -54,12 +57,7 @@ struct PortraitView: View {
     }
 
     private var formattedPace: String {
-        guard locationManager.currentSpeed > 0 else { return "--:--" }
-        let speedMps = locationManager.currentSpeed / LocationConstants.metersPerSecondToKmPerHour
-        let seconds = LocationConstants.paceReferenceDistance / speedMps
-        let minutes = Int(seconds) / 60
-        let remainingSeconds = Int(seconds) % 60
-        return String(format: "%d:%02d", minutes, remainingSeconds)
+        PaceFormatter.formatPace(fromSpeedKmPerHour: locationManager.currentSpeed)
     }
 
     private var formattedDistance: String {
@@ -67,12 +65,7 @@ struct PortraitView: View {
     }
 
     private var formattedAveragePace: String {
-        let dist = locationManager.totalDistance
-        guard dist > 0 else { return "--:--" }
-        let paceSeconds = (elapsedTime / dist) * 500
-        let minutes = Int(paceSeconds) / 60
-        let seconds = Int(paceSeconds) % 60
-        return String(format: "%d:%02d", minutes, seconds)
+        PaceFormatter.formatAveragePace(elapsedTime: elapsedTime, distanceMeters: locationManager.totalDistance)
     }
 
     private var formattedStrokeCount: String {
@@ -153,7 +146,7 @@ struct PortraitView: View {
                         // GPS & Battery Indicator (Top Left)
                         HStack(spacing: 8) {
                             if settingsManager.settings.showGPSAccuracy {
-                                let accuracy = locationManager.previousLocation?.horizontalAccuracy ?? -1
+                                let accuracy = locationManager.currentGPSAccuracy ?? -1
                                 HStack(spacing: 6) {
                                     Image(systemName: "location.fill")
                                         .font(.caption)
@@ -175,7 +168,7 @@ struct PortraitView: View {
                                 )
                             }
                             
-                            if settingsManager.settings.showBatteryStatus && batteryLevel >= 0 {
+                            if settingsManager.settings.showPortraitBatteryStatus && batteryLevel >= 0 {
                                 HStack(spacing: 4) {
                                     Image(systemName: batteryIcon(level: batteryLevel))
                                         .font(.caption)
@@ -192,6 +185,27 @@ struct PortraitView: View {
                                         .stroke(Color.white.opacity(0.1), lineWidth: 1)
                                 )
                             }
+
+                            Button(action: { showingHRSensorSheet = true }) {
+                                HStack(spacing: 4) {
+                                    Image(systemName: hrSensorManager.connectionState == .connected ? "heart.fill" : "heart")
+                                        .font(.caption)
+                                        .foregroundColor(hrSensorManager.connectionState == .connected ? .pink : Theme.textSecondary)
+                                    if hrSensorManager.connectionState == .connected {
+                                        Text(hrSensorManager.heartRate > 0 ? "\(hrSensorManager.heartRate)" : "--")
+                                            .font(.caption).bold().monospacedDigit()
+                                            .foregroundColor(.pink)
+                                    }
+                                }
+                                .padding(12)
+                                .background(Theme.cardBackground)
+                                .cornerRadius(20)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 20)
+                                        .stroke(hrSensorManager.connectionState == .connected ? Color.pink.opacity(0.35) : Color.white.opacity(0.1), lineWidth: 1)
+                                )
+                            }
+                            .buttonStyle(.plain)
                         }
                         .padding(.leading, 16)
                         .padding(.top, 16)
@@ -204,7 +218,7 @@ struct PortraitView: View {
                             Button(action: {
                                 checkSOSAndShowOverlay()
                             }) {
-                                let isSOSConfigured = !settingsManager.settings.sosContactPhone.isEmpty && !settingsManager.settings.sosUserName.isEmpty
+                                let isSOSConfigured = !settingsManager.settings.sosContactPhone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !settingsManager.settings.sosUserName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                                 Image(systemName: "sos")
                                     .font(.system(size: 14, weight: .bold))
                                     .foregroundColor(.white)
@@ -302,7 +316,7 @@ struct PortraitView: View {
                                 Button(action: {
                                     stopSession()
                                 }) {
-                                    Text("Stop".localized)
+                                    Text("End".localized)
                                         .font(Theme.headerFont())
                                         .frame(maxWidth: .infinity)
                                         .frame(height: 60)
@@ -438,9 +452,21 @@ struct PortraitView: View {
                         Divider()
                             .background(Color.white.opacity(0.2))
                             .padding(.horizontal)
-                        
 
-                        
+                        MotionSensitivitySliderView()
+
+                        Divider()
+                            .background(Color.white.opacity(0.2))
+                            .padding(.horizontal)
+
+                        Toggle(isOn: $settingsManager.settings.showPortraitBatteryStatus) {
+                            Text("Show Battery in Portrait".localized)
+                                .font(.subheadline)
+                                .foregroundColor(Theme.textMain)
+                        }
+                        .tint(Theme.accent)
+                        .padding(.horizontal)
+
                         Button(action: {
                             withAnimation { showingRowModeSettings = false }
                         }) {
@@ -481,19 +507,6 @@ struct PortraitView: View {
         .onDisappear {
             // ...
         }
-        .alert("Save Record".localized, isPresented: $app.showingRowModeSaveAlert) {
-            Button("Save".localized, role: .none) {
-                saveRecord()
-            }
-            Button("Discard".localized, role: .destructive) {
-                discardSession()
-            }
-            Button("Cancel".localized, role: .cancel) {
-                app.resumeSession()
-            }
-        } message: {
-            Text("Save Message".localized)
-        }
         .alert("SOS Warning".localized, isPresented: $showingSOSWarningAlert) {
             Button("Set Contact".localized, role: .cancel) {
                 app.navigateToSOSSettings()
@@ -515,10 +528,11 @@ struct PortraitView: View {
         } message: {
             Text(LocalizationManager.shared.language == .japanese ? "緊急連絡先または使用者氏名が設定されていません。今すぐ入力しますか？" : "Emergency contact or user name is not configured. Would you like to enter it now?")
         }
-        // Force redraw when theme changes
-        .id(themeManager.currentPreset)
         .sheet(isPresented: $showingHelp) {
             RowModePortraitHelpView()
+        }
+        .sheet(isPresented: $showingHRSensorSheet) {
+            HeartRateSensorSheet()
         }
     }
     
@@ -539,7 +553,7 @@ struct PortraitView: View {
 
     private func checkSOSAndShowOverlay() {
         let settings = SettingsManager.shared.settings
-        if settings.sosContactPhone.isEmpty || settings.sosUserName.isEmpty {
+        if settings.sosContactPhone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || settings.sosUserName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             showingSOSButtonWarningAlert = true
         } else {
             withAnimation { showSOSOverlay = true }
@@ -548,7 +562,7 @@ struct PortraitView: View {
 
     private func checkSOSAndStart() {
         let settings = SettingsManager.shared.settings
-        if settings.sosContactPhone.isEmpty || settings.sosUserName.isEmpty {
+        if settings.sosContactPhone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || settings.sosUserName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             showingSOSWarningAlert = true
         } else {
             app.startSession()
@@ -560,12 +574,7 @@ struct PortraitView: View {
     }
 
     private func stopSession() {
-        app.stopSession()
-        if elapsedTime <= 10.0 {
-            discardSession()
-        } else {
-            app.showingRowModeSaveAlert = true
-        }
+        app.requestRowModeSaveConfirmation()
     }
     
     private func saveRecord() {
@@ -575,7 +584,7 @@ struct PortraitView: View {
             ? (locationManager.totalDistance / elapsedTime) * LocationConstants.metersPerSecondToKmPerHour
             : 0.0
         
-        let record = RowingRecord(
+        var record = RowingRecord(
             date: startTime,
             duration: elapsedTime,
             distance: locationManager.totalDistance,
@@ -584,8 +593,18 @@ struct PortraitView: View {
             averagePace: calculateAveragePace(),
             startLocation: app.sessionStartLocation,
             endLocation: getCurrentLocation(),
-            routePoints: locationManager.routePoints.isEmpty ? nil : locationManager.routePoints
+            averageHeartRate: app.rowModeAverageHeartRate,
+            maxHeartRate: app.rowModeMaxHeartRate,
+            dataPoints: app.sessionDataPoints.isEmpty ? nil : app.sessionDataPoints,
+            routePoints: locationManager.routePoints.isEmpty ? nil : locationManager.routePoints,
+            weather: app.captureWeatherSnapshot(),
+            tide: app.captureTideSnapshot(),
+            weightKg: SettingsManager.shared.settings.bodyWeightKg
         )
+        let derivedSplits = WorkoutPayloadBuilder.deriveSplits(from: record)
+        if !derivedSplits.isEmpty {
+            record.splits = derivedSplits
+        }
         
         recordManager.addRecord(record)
         discardSession()

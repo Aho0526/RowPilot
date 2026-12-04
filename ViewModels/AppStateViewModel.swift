@@ -10,9 +10,6 @@ class AppViewModel: ObservableObject {
     @Published var showSettings: Bool = false
     @Published var coverColor: Color = .blue // 初期カバー色
     
-    // Landscape Lock: ×ボタン押下後にLandscapeへの遷移を禁止
-    @Published var landscapeLocked: Bool = false
-    
     // Navigation State
     @Published var practiceNavigationPath = NavigationPath()
     @Published var settingsNavigationPath = NavigationPath()
@@ -36,6 +33,7 @@ class AppViewModel: ObservableObject {
     // バックグラウンド管理
     private var lastBackgroundTime: Date?
     private var isAutoStartStandby: Bool = false
+    private var wasAutoStartStandbyBeforeBackground: Bool = false
     
     // セッション状態
     @Published var isSessionActive: Bool = false
@@ -44,11 +42,79 @@ class AppViewModel: ObservableObject {
     @Published var sessionStartLocation: LocationData?
     @Published var elapsedTime: TimeInterval = 0
     @Published var showingRowModeSaveAlert: Bool = false
+    var wasRecordingBeforeSaveAlert: Bool = false
+
+    func requestRowModeSaveConfirmation() {
+        wasRecordingBeforeSaveAlert = isRecording
+        stopSession()
+        showingRowModeSaveAlert = true
+    }
+
+    func saveCurrentRowModeRecord() {
+        guard let startTime = sessionStartTime else {
+            resetSession()
+            return
+        }
+        let avgSpeed = elapsedTime > 0
+            ? (locationManager.totalDistance / elapsedTime) * LocationConstants.metersPerSecondToKmPerHour
+            : 0.0
+        let avgPace: TimeInterval = {
+            guard locationManager.totalDistance > 0 && elapsedTime > 0 else { return 0 }
+            let pace = (elapsedTime / locationManager.totalDistance) * 500.0
+            return pace.isFinite ? pace : 0
+        }()
+        let endLoc: LocationData? = locationManager.previousLocation.map {
+            LocationData(latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude)
+        }
+        var record = RowingRecord(
+            date: startTime,
+            duration: elapsedTime,
+            distance: locationManager.totalDistance,
+            averageSPM: motionManager.averageSPM,
+            averageSpeed: avgSpeed,
+            averagePace: avgPace,
+            startLocation: sessionStartLocation,
+            endLocation: endLoc,
+            averageHeartRate: rowModeAverageHeartRate,
+            maxHeartRate: rowModeMaxHeartRate,
+            dataPoints: sessionDataPoints.isEmpty ? nil : sessionDataPoints,
+            routePoints: locationManager.routePoints.isEmpty ? nil : locationManager.routePoints,
+            weather: captureWeatherSnapshot(),
+            tide: captureTideSnapshot(),
+            weightKg: SettingsManager.shared.settings.bodyWeightKg
+        )
+        let derivedSplits = WorkoutPayloadBuilder.deriveSplits(from: record)
+        if !derivedSplits.isEmpty {
+            record.splits = derivedSplits
+        }
+        recordManager.addRecord(record)
+        resetSession()
+    }
     
     private var accumulatedTime: TimeInterval = 0
     private var currentSegmentStartTime: Date?
     private var sessionTimer: Timer?
+    private var sessionHeartRateSamples: [Int] = []
+    private var lastHRSampleTime: TimeInterval = -1
+    private(set) var sessionDataPoints: [WorkoutDataPoint] = []
+    private var lastDataPointSampleTime: TimeInterval = -2.0
     private var cancellables = Set<AnyCancellable>()
+
+    var rowModeAverageHeartRate: Int? {
+        guard !sessionHeartRateSamples.isEmpty else {
+            let live = HeartRateSensorManager.shared.heartRate
+            return live > 0 ? live : nil
+        }
+        return Int(round(Double(sessionHeartRateSamples.reduce(0, +)) / Double(sessionHeartRateSamples.count)))
+    }
+
+    var rowModeMaxHeartRate: Int? {
+        guard !sessionHeartRateSamples.isEmpty else {
+            let live = HeartRateSensorManager.shared.heartRate
+            return live > 0 ? live : nil
+        }
+        return sessionHeartRateSamples.max()
+    }
     
     init() {
         // 子ViewModelの変更を親のobjectWillChangeに転送してSwiftUIの再描画を保証
@@ -63,6 +129,13 @@ class AppViewModel: ObservableObject {
                 self?.objectWillChange.send()
             }
             .store(in: &cancellables)
+
+        motionManager.onYawRateUpdated = { [weak self] yawRateDegPerSec, timestamp in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.isRecording else { return }
+                self.locationManager.updateYawRate(yawRateDegPerSec, at: timestamp)
+            }
+        }
             
         // 位置情報の更新を監視して TideManager に伝える
         locationManager.$previousLocation
@@ -88,18 +161,6 @@ class AppViewModel: ObservableObject {
         locationManager.requestPermission()
     }
     
-    // MARK: - Landscape Lock
-    
-    /// ×ボタン押下時に呼び出し、Landscapeへの遷移をロック
-    func lockLandscape() {
-        landscapeLocked = true
-    }
-    
-    /// 縦画面に戻った時にロック解除
-    func unlockLandscape() {
-        landscapeLocked = false
-    }
-    
     // MARK: - Session Management
 
     func startAutoStartStandbyIfNeeded() {
@@ -110,10 +171,9 @@ class AppViewModel: ObservableObject {
         motionManager.onStrokeDetected = { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self = self, self.isAutoStartStandby, !self.isSessionActive else { return }
-                let minSPM = SettingsManager.shared.settings.minSPMThreshold
-                if self.motionManager.strokeCount >= 2 && (self.motionManager.spm >= minSPM || self.motionManager.spm > 0) {
-                    self.stopAutoStartStandby()
-                    self.startSession()
+                let minSPM = max(1, SettingsManager.shared.settings.minSPMThreshold)
+                if self.motionManager.strokeCount >= 2 && self.motionManager.spm >= minSPM {
+                    self.startSession(preserveMotionState: true)
                 }
             }
         }
@@ -130,13 +190,15 @@ class AppViewModel: ObservableObject {
         }
     }
     
-    func startSession() {
+    func startSession(preserveMotionState: Bool = false) {
         guard !isSessionActive else { return }
         if isAutoStartStandby {
             isAutoStartStandby = false
             motionManager.onStrokeDetected = nil
-            motionManager.stopMonitoring()
-            motionManager.reset()
+            if !preserveMotionState {
+                motionManager.stopMonitoring()
+                motionManager.reset()
+            }
         }
         
         let now = Date()
@@ -148,14 +210,35 @@ class AppViewModel: ObservableObject {
         currentSegmentStartTime = now
         elapsedTime = 0
         showingRowModeSaveAlert = false
+        sessionHeartRateSamples = []
+        lastHRSampleTime = -1
+        sessionDataPoints = []
+        lastDataPointSampleTime = -2.0
+        let initialHR = HeartRateSensorManager.shared.heartRate
+        if initialHR > 0 {
+            sessionHeartRateSamples.append(initialHR)
+            lastHRSampleTime = 0
+        }
         
-        motionManager.startMonitoring()
+        if !preserveMotionState {
+            motionManager.reset()
+            motionManager.startMonitoring()
+        }
         locationManager.startTracking()
         
         sessionTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self = self, let segStart = self.currentSegmentStartTime else { return }
-                self.elapsedTime = self.accumulatedTime + Date().timeIntervalSince(segStart)
+                let newElapsed = self.accumulatedTime + Date().timeIntervalSince(segStart)
+                self.elapsedTime = newElapsed
+                if newElapsed - self.lastHRSampleTime >= 1.0 {
+                    let hr = HeartRateSensorManager.shared.heartRate
+                    if hr > 0 {
+                        self.sessionHeartRateSamples.append(hr)
+                    }
+                    self.lastHRSampleTime = newElapsed
+                }
+                self.sampleRowModeDataPointIfNeeded(at: newElapsed)
             }
         }
     }
@@ -189,9 +272,16 @@ class AppViewModel: ObservableObject {
         currentSegmentStartTime = nil
         sessionStartTime = nil
         sessionStartLocation = nil
+        sessionHeartRateSamples = []
+        lastHRSampleTime = -1
+        sessionDataPoints = []
+        lastDataPointSampleTime = -2.0
         showingRowModeSaveAlert = false
         motionManager.reset()
         locationManager.reset()
+        if activeTab == 2 && UIDevice.current.userInterfaceIdiom != .pad {
+            startAutoStartStandbyIfNeeded()
+        }
     }
     
     func resumeSession() {
@@ -204,9 +294,91 @@ class AppViewModel: ObservableObject {
         sessionTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self = self, let segStart = self.currentSegmentStartTime else { return }
-                self.elapsedTime = self.accumulatedTime + Date().timeIntervalSince(segStart)
+                let newElapsed = self.accumulatedTime + Date().timeIntervalSince(segStart)
+                self.elapsedTime = newElapsed
+                if newElapsed - self.lastHRSampleTime >= 1.0 {
+                    let hr = HeartRateSensorManager.shared.heartRate
+                    if hr > 0 {
+                        self.sessionHeartRateSamples.append(hr)
+                    }
+                    self.lastHRSampleTime = newElapsed
+                }
+                self.sampleRowModeDataPointIfNeeded(at: newElapsed)
             }
         }
+    }
+
+    private func sampleRowModeDataPointIfNeeded(at elapsed: TimeInterval) {
+        guard elapsed - lastDataPointSampleTime >= 2.0, sessionDataPoints.count < 7200 else { return }
+        lastDataPointSampleTime = elapsed
+        let speedKmh = locationManager.currentSpeed
+        let speedMps = speedKmh / LocationConstants.metersPerSecondToKmPerHour
+        let paceSec: TimeInterval
+        if speedMps >= LocationConstants.minDisplaySpeedMps && speedMps <= LocationConstants.maxDisplaySpeedMps {
+            paceSec = LocationConstants.paceReferenceDistance / speedMps
+        } else {
+            paceSec = 0
+        }
+        let hr = HeartRateSensorManager.shared.heartRate
+        let validHR = (1..<255).contains(hr) ? hr : nil
+        sessionDataPoints.append(
+            WorkoutDataPoint(
+                timeOffset: elapsed,
+                pace: paceSec,
+                spm: max(0, motionManager.spm),
+                power: 0,
+                distance: max(0, locationManager.totalDistance),
+                heartRate: validHR
+            )
+        )
+    }
+
+    func captureWeatherSnapshot() -> WorkoutWeatherSnapshot? {
+        guard let code = weatherManager.weatherCode else { return nil }
+        let info = WeatherManager.symbolAndLabel(for: code)
+        return WorkoutWeatherSnapshot(
+            weatherCode: code,
+            label: info.label,
+            temperatureC: weatherManager.temperature,
+            precipitationProb: weatherManager.precipitationProbability
+        )
+    }
+
+    func captureTideSnapshot() -> WorkoutTideSnapshot? {
+        guard let data = tideManager.currentTideData else { return nil }
+        let station = tideManager.selectedStation ?? tideManager.nearestStation ?? data.station
+        guard station.id == data.station.id else { return nil }
+
+        var jstCal = Calendar(identifier: .gregorian)
+        if let tz = TimeZone(identifier: "Asia/Tokyo") {
+            jstCal.timeZone = tz
+        }
+        let hour = jstCal.component(.hour, from: Date())
+        let levelNow = data.hourlyLevels.first(where: { $0.hour == hour })?.level
+        let levelNext = data.hourlyLevels.first(where: { $0.hour == (hour + 1) % 24 })?.level
+        let levelPrev = data.hourlyLevels.first(where: { $0.hour == (hour + 23) % 24 })?.level
+
+        let phase: String? = {
+            if let cur = levelNow, let next = levelNext {
+                if next - cur >= 3 { return "rising" }
+                if cur - next >= 3 { return "falling" }
+                return "slack"
+            }
+            if let prev = levelPrev, let cur = levelNow {
+                if cur - prev >= 3 { return "rising" }
+                if prev - cur >= 3 { return "falling" }
+                return "slack"
+            }
+            return nil
+        }()
+
+        return WorkoutTideSnapshot(
+            stationId: station.id,
+            stationName: station.name,
+            tideType: data.tideType,
+            tideLevelCm: levelNow,
+            phase: phase
+        )
     }
     
     private func getCurrentLocation() -> LocationData? {
@@ -224,11 +396,16 @@ class AppViewModel: ObservableObject {
         switch phase {
         case .background:
             lastBackgroundTime = Date()
+            if isAutoStartStandby {
+                wasAutoStartStandbyBeforeBackground = true
+                stopAutoStartStandby()
+            }
             print("AppViewModel: Entered background at \(lastBackgroundTime!)")
         case .active:
             // Check subscription expiration and sync shared plan
             SubscriptionManager.shared.checkSubscriptionStatus()
             
+            var didTriggerFullReset = false
             if let lastTime = lastBackgroundTime {
                 let diff = Date().timeIntervalSince(lastTime)
                 print("AppViewModel: Returned to active. Stayed in background for \(Int(diff))s")
@@ -239,7 +416,16 @@ class AppViewModel: ObservableObject {
                 if diff > 900 && !isSessionActive && !isErgoBusy {
                     print("AppViewModel: Timeout reached (15min+). Triggering full reset.")
                     fullReset()
+                    didTriggerFullReset = true
                 }
+            }
+            if !didTriggerFullReset && wasAutoStartStandbyBeforeBackground {
+                wasAutoStartStandbyBeforeBackground = false
+                if activeTab == 2 && !isSessionActive && UIDevice.current.userInterfaceIdiom != .pad {
+                    startAutoStartStandbyIfNeeded()
+                }
+            } else {
+                wasAutoStartStandbyBeforeBackground = false
             }
             lastBackgroundTime = nil
         default:
@@ -249,14 +435,19 @@ class AppViewModel: ObservableObject {
     
     /// 全ての接続を解除し、初期状態（スプラッシュ画面）に戻す
     func fullReset() {
-        // BLE接続解除
+        // BLE接続解除およびワークアウト画面の確実な終了
         ergManager.disconnect()
+        ergManager.resetWorkout()
+        ergManager.showingWorkoutExecution = false
         pm5Manager.disconnectAll()
         
         // セッション・計測リセット
         resetSession()
         
         // UI状態リセット
+        practiceNavigationPath = NavigationPath()
+        AppDelegate.orientationLock = .portrait
+        UIApplication.shared.isIdleTimerDisabled = false
         activeTab = 0
         showSettings = false
         isSplashVisible = true
@@ -299,7 +490,12 @@ class AppViewModel: ObservableObject {
                 URLQueryItem(name: "ll", value: "\(lat),\(lon)")
             ]
             let appleMapsURL = components?.url?.absoluteString ?? "https://maps.apple.com/?ll=\(lat),\(lon)"
-            let googleMapsURL = "https://www.google.com/maps/search/?api=1&query=\(lat),\(lon)"
+            var googleComponents = URLComponents(string: "https://www.google.com/maps/search/")
+            googleComponents?.queryItems = [
+                URLQueryItem(name: "api", value: "1"),
+                URLQueryItem(name: "query", value: "\(lat),\(lon)")
+            ]
+            let googleMapsURL = googleComponents?.url?.absoluteString ?? "https://www.google.com/maps/search/?api=1&query=\(lat),\(lon)"
             
             switch settings.sosMapSelection {
             case .appleMaps:

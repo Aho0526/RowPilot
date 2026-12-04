@@ -38,6 +38,28 @@ struct SubscriptionRecord: Codable {
     }
 }
 
+private actor CloudflareSyncSerialExecutor {
+    private var previousTask: Task<Bool, Never>? = nil
+
+    func enqueue(_ operation: @Sendable @escaping () async -> Bool) async -> Bool {
+        let prev = previousTask
+        let current = Task<Bool, Never> {
+            if let prev {
+                _ = await prev.value
+            }
+            return await operation()
+        }
+        previousTask = current
+        return await current.value
+    }
+
+    func waitForPending() async {
+        if let prev = previousTask {
+            _ = await prev.value
+        }
+    }
+}
+
 // MARK: - SubscriptionManager
 
 /// サブスクリプション状態を管理するマネージャー
@@ -89,6 +111,7 @@ class SubscriptionManager: ObservableObject, @unchecked Sendable {
 
     // MARK: - StoreKit2 Properties
     @Published var products: [Product] = []
+    @Published var eligibleIntroOfferProductIds: Set<String> = []
     @Published var isPurchasing = false
     @Published var isLoadingProducts = false
     @Published var productsLoadError: String? = nil
@@ -97,9 +120,11 @@ class SubscriptionManager: ObservableObject, @unchecked Sendable {
         "rowpilot_pro",
         "rowpilot_manager",
         "rowpilot_team",
-        "rowpilot_max",
-        "rowpilot_org"
+        "rowpilot_max"
     ]
+
+    private let syncedRevokedTransactionIdsKey = "RowPilot_SyncedRevokedTransactionIds"
+    private let syncSerialExecutor = CloudflareSyncSerialExecutor()
 
     private var updatesTask: Task<Void, Never>? = nil
 
@@ -124,11 +149,12 @@ class SubscriptionManager: ObservableObject, @unchecked Sendable {
         }
     }
 
-    // Cloudflare D1側でManager/Adminロールから付与されるチーム共有プラン
+    // Cloudflare D1側でManagerロールから付与されるチーム共有プラン
     var cloudflareSharedPlan: SubscriptionPlan? {
         get {
-            guard let raw = UserDefaults.standard.string(forKey: "cloudflareSharedPlanRaw") else { return nil }
-            return SubscriptionPlan(rawValue: raw)
+            guard let raw = UserDefaults.standard.string(forKey: "cloudflareSharedPlanRaw"), !raw.isEmpty else { return nil }
+            let parsed = SubscriptionPlan.parse(raw)
+            return parsed == .free ? nil : parsed
         }
         set {
             UserDefaults.standard.set(newValue?.rawValue, forKey: "cloudflareSharedPlanRaw")
@@ -138,8 +164,28 @@ class SubscriptionManager: ObservableObject, @unchecked Sendable {
 
     var isSharedTeamBenefitActive: Bool {
         if isSharedManagerPlan { return true }
+        if hasSharedMaxTeamAccess && ownPlan.level < SubscriptionPlan.max.level { return true }
         guard let shared = cloudflareSharedPlan else { return false }
         return shared.level > ownPlan.level
+    }
+
+    /// アクティブなMAXチームでManager共有枠を持っているか（レースビュー・CSV出力の解放判定に使用）
+    var hasSharedMaxTeamAccess: Bool {
+        get { UserDefaults.standard.bool(forKey: "hasSharedMaxTeamAccess") }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "hasSharedMaxTeamAccess")
+            objectWillChange.send()
+        }
+    }
+
+    /// レースビューを利用可能か（個人MAX契約 または アクティブMAXチームのManager共有枠）
+    var canUseRaceView: Bool {
+        currentPlan.hasRaceView || hasSharedMaxTeamAccess
+    }
+
+    /// CSVエクスポートを利用可能か（個人MAX契約 または アクティブMAXチームのManager共有枠）
+    var canUseCSVExport: Bool {
+        currentPlan.hasCSVExport || hasSharedMaxTeamAccess
     }
 
     // Cloudflare D1側でManagerロールに任命されているか（後方互換維持）
@@ -156,31 +202,34 @@ class SubscriptionManager: ObservableObject, @unchecked Sendable {
             self.isCloudflareManager = isManager
             if !isManager {
                 self.cloudflareSharedPlan = nil
+                self.hasSharedMaxTeamAccess = false
             }
             self.refreshPublishedState()
         }
     }
 
-    func setCloudflareTeamRole(role: String?, teamPlan: SubscriptionPlan?, isSuspended: Bool) {
+    func setCloudflareTeamRole(role: String?, hasManagerShare: Bool = false, teamPlan: SubscriptionPlan?, isSuspended: Bool) {
         DispatchQueue.main.async {
             var grantedPlan: SubscriptionPlan? = nil
-            if !isSuspended, let role = role {
-                if role == "manager" || role == "admin" {
-                    if let tPlan = teamPlan {
-                        if tPlan.level >= SubscriptionPlan.max.level {
-                            grantedPlan = .max
-                        } else if tPlan.level >= SubscriptionPlan.team.level {
-                            grantedPlan = .manager
-                        }
-                    } else {
-                        grantedPlan = .manager
-                    }
+            var maxTeamAccess = false
+            // プラン機能共有を受けるのは "manager" ロール、または Manager共有枠を兼任する "admin" ロール
+            let receivesShare = (role == "manager") || (role == "admin" && hasManagerShare)
+            if !isSuspended && receivesShare {
+                grantedPlan = .manager
+                if let tPlan = teamPlan, tPlan.level >= SubscriptionPlan.max.level {
+                    maxTeamAccess = true
                 }
             }
             self.cloudflareSharedPlan = grantedPlan
+            self.hasSharedMaxTeamAccess = maxTeamAccess
             self.isCloudflareManager = (grantedPlan != nil)
             self.refreshPublishedState()
         }
+    }
+
+    /// 進行中のD1プラン同期タスクの完了を待機する
+    func awaitPendingPlanSync() async {
+        await syncSerialExecutor.waitForPending()
     }
 
     var sharedFromOwnerId: String? {
@@ -216,21 +265,24 @@ class SubscriptionManager: ObservableObject, @unchecked Sendable {
     // MARK: - Timer
 
     private var statusTimer: AnyCancellable?
+    private var isUpdatingEntitlements = false
+    private var lastStatusSyncAt: Date = .distantPast
 
     // MARK: - Init
 
     init() {
+        migrateLegacyOrganizationDefaults()
         print("[StoreKit] ✅ StoreKit initialization started")
         print("[StoreKit] Product IDs: \(productIds)")
         
-        fetchMyUserRecordID()
         refreshPublishedState()
 
         // StoreKit 2 トランザクション監視の開始
         startTransactionListener()
 
-        // 起動時に最新の契約状態を同期＆商品情報を取得
+        // 起動時はユーザーID確定 → 契約状態同期＆商品情報取得を直列に実行（並列認証レース防止）
         Task {
+            await fetchMyUserRecordIDAsync()
             print("[StoreKit] Updating subscription status on launch...")
             await updateSubscriptionStatus()
             print("[StoreKit] Loading products on launch...")
@@ -243,6 +295,15 @@ class SubscriptionManager: ObservableObject, @unchecked Sendable {
             .sink { [weak self] _ in
                 self?.checkSubscriptionStatus()
             }
+    }
+
+    private func migrateLegacyOrganizationDefaults() {
+        for key in ["userSubscriptionPlan", "cloudflareSharedPlanRaw"] {
+            if let raw = UserDefaults.standard.string(forKey: key)?.lowercased(),
+               raw == "organization" || raw == "enterprise" {
+                UserDefaults.standard.set(SubscriptionPlan.max.rawValue, forKey: key)
+            }
+        }
     }
 
     deinit {
@@ -258,7 +319,9 @@ class SubscriptionManager: ObservableObject, @unchecked Sendable {
                 do {
                     let transaction = try checkVerified(update)
                     print("[StoreKit] Transaction update received: productID=\(transaction.productID)")
-                    await updateSubscriptionStatus()
+                    let revokedJws = transaction.revocationDate != nil ? update.jwsRepresentation : nil
+                    let revokedId = transaction.revocationDate != nil ? transaction.id : nil
+                    await updateSubscriptionStatus(fallbackRevokedJWS: revokedJws, fallbackRevokedTxnId: revokedId)
                     await transaction.finish()
                     print("[StoreKit] Transaction finished: productID=\(transaction.productID)")
                 } catch {
@@ -298,6 +361,7 @@ class SubscriptionManager: ObservableObject, @unchecked Sendable {
                 self.isLoadingProducts = false
                 self.productsLoadError = nil
             }
+            await refreshIntroOfferEligibility()
         } catch {
             print("[StoreKit] ❌ Product fetch failed: \(error.localizedDescription)")
             print("[StoreKit] ❌ Error detail: \(error)")
@@ -330,9 +394,9 @@ class SubscriptionManager: ObservableObject, @unchecked Sendable {
             print("[StoreKit] Transaction finished, now updating subscription status...")
 
             // アップグレード購入後はcurrentEntitlementsが更新されるまで
-            // 少し待機してから再取得する（StoreKit内部処理の完了を待つ）
+            // 少し待機してから再取得し、D1プラン同期の完了まで待機する
             try? await Task.sleep(nanoseconds: 500_000_000) // 0.5秒
-            await updateSubscriptionStatus()
+            await updateSubscriptionStatus(awaitCloudflareSync: true)
             print("[StoreKit] Subscription status updated after purchase")
             return true
         case .pending:
@@ -352,7 +416,7 @@ class SubscriptionManager: ObservableObject, @unchecked Sendable {
         print("[StoreKit] Restore purchases started")
         do {
             try await AppStore.sync()
-            await updateSubscriptionStatus()
+            await updateSubscriptionStatus(awaitCloudflareSync: true, forceClearOnEmptyEntitlements: true)
             print("[StoreKit] ✅ Restore purchases completed")
             return true
         } catch {
@@ -371,30 +435,89 @@ class SubscriptionManager: ObservableObject, @unchecked Sendable {
         }
     }
 
+    func isEligibleForFreeTrial(plan: SubscriptionPlan) -> Bool {
+        guard let productId = plan.productId,
+              let product = products.first(where: { $0.id == productId }),
+              let sub = product.subscription,
+              sub.introductoryOffer != nil else {
+            return false
+        }
+        return eligibleIntroOfferProductIds.contains(productId)
+    }
+
+    /// StoreKitのintroductoryOfferから実際のトライアル期間表記を生成
+    func introOfferPeriodText(for plan: SubscriptionPlan) -> String? {
+        guard isEligibleForFreeTrial(plan: plan),
+              let productId = plan.productId,
+              let product = products.first(where: { $0.id == productId }),
+              let offer = product.subscription?.introductoryOffer else {
+            return nil
+        }
+        let value = offer.period.value
+        let isJA = LocalizationManager.shared.language == .japanese
+        switch offer.period.unit {
+        case .day:
+            return isJA ? "初回\(value)日間無料" : "\(value)-day free trial"
+        case .week:
+            return isJA ? "初回\(value)週間無料" : "\(value)-week free trial"
+        case .month:
+            return isJA ? "初回\(value)ヶ月無料" : "\(value)-month free trial"
+        case .year:
+            return isJA ? "初回\(value)年間無料" : "\(value)-year free trial"
+        @unknown default:
+            return isJA ? "無料トライアルあり" : "Free trial available"
+        }
+    }
+
+    func refreshIntroOfferEligibility() async {
+        let currentProducts = await MainActor.run { self.products }
+        guard !currentProducts.isEmpty else { return }
+        var eligibleIds = Set<String>()
+        for product in currentProducts {
+            guard let sub = product.subscription, sub.introductoryOffer != nil else { continue }
+            if await sub.isEligibleForIntroOffer {
+                eligibleIds.insert(product.id)
+            }
+        }
+        let finalEligible = eligibleIds
+        await MainActor.run {
+            self.eligibleIntroOfferProductIds = finalEligible
+        }
+    }
+
     private func plan(for productId: String) -> SubscriptionPlan? {
         switch productId {
         case "rowpilot_pro": return .pro
         case "rowpilot_manager": return .manager
         case "rowpilot_team": return .team
         case "rowpilot_max": return .max
-        case "rowpilot_org": return .organization
         default: return nil
         }
     }
 
-    func updateSubscriptionStatus() async {
+    func updateSubscriptionStatus(
+        fallbackRevokedJWS: String? = nil,
+        fallbackRevokedTxnId: UInt64? = nil,
+        awaitCloudflareSync: Bool = false,
+        forceClearOnEmptyEntitlements: Bool = false
+    ) async {
         print("[StoreKit] Checking current entitlements...")
         var highestPlan: SubscriptionPlan = .free
         var latestExpirationDate: Date? = nil
         var activeProductId: String? = nil
         var hasActiveSubscription = false
+        var entitlementCount = 0
         var highestJWS: String? = nil
+        var detectedRevokedJWS: String? = nil
+        var detectedRevokedTxnId: UInt64? = nil
+        var latestRevocationDate: Date = .distantPast
 
         // ダウングレード予定の検出用
         var detectedPendingPlan: SubscriptionPlan? = nil
         var detectedPendingDate: Date? = nil
 
         for await result in StoreKit.Transaction.currentEntitlements {
+            entitlementCount += 1
             let transaction: StoreKit.Transaction
             switch result {
             case .verified(let t):
@@ -409,9 +532,14 @@ class SubscriptionManager: ObservableObject, @unchecked Sendable {
                 #endif
             }
 
-            // 失効済み（払い戻し等）はスキップ
+            // 失効済み（払い戻し等）はローカル権限から除外しつつ、サーバー通知用JWSを控える
             if let revocationDate = transaction.revocationDate {
                 print("[StoreKit] Skipping revoked entitlement: \(transaction.productID), revoked: \(revocationDate)")
+                if revocationDate >= latestRevocationDate {
+                    latestRevocationDate = revocationDate
+                    detectedRevokedJWS = result.jwsRepresentation
+                    detectedRevokedTxnId = transaction.id
+                }
                 continue
             }
 
@@ -438,6 +566,33 @@ class SubscriptionManager: ObservableObject, @unchecked Sendable {
                     activeProductId = transaction.productID
                     hasActiveSubscription = true
                     highestJWS = result.jwsRepresentation
+                }
+            }
+        }
+
+        if !hasActiveSubscription && detectedRevokedJWS == nil {
+            if let fbJWS = fallbackRevokedJWS {
+                detectedRevokedJWS = fbJWS
+                detectedRevokedTxnId = fallbackRevokedTxnId
+            } else {
+                for pid in productIds {
+                    guard let latestResult = await StoreKit.Transaction.latest(for: pid) else { continue }
+                    let latestTxn: StoreKit.Transaction
+                    switch latestResult {
+                    case .verified(let t):
+                        latestTxn = t
+                    case .unverified(let t, _):
+                        #if DEBUG
+                        latestTxn = t
+                        #else
+                        continue
+                        #endif
+                    }
+                    if let revDate = latestTxn.revocationDate, revDate >= latestRevocationDate {
+                        latestRevocationDate = revDate
+                        detectedRevokedJWS = latestResult.jwsRepresentation
+                        detectedRevokedTxnId = latestTxn.id
+                    }
                 }
             }
         }
@@ -525,18 +680,37 @@ class SubscriptionManager: ObservableObject, @unchecked Sendable {
         let pendingPlanValue = detectedPendingPlan
         let pendingDateValue = detectedPendingDate
         let fetchedJWS = highestJWS
+        let revokedJWS = detectedRevokedJWS
+        let revokedTxnIdStr = detectedRevokedTxnId.map { String($0) }
+        let observedEntitlementCount = entitlementCount
+
+        var syncPayload: (ownerId: String, jwsForServer: String?, unsyncedRevokedJWS: String?, revokedTxnIdStr: String?)? = nil
 
         await MainActor.run {
+            let existingRecord = self.savedRecord
+            let shouldPreserveCachedActivePlan = !isActive
+                && observedEntitlementCount == 0
+                && revokedJWS == nil
+                && !forceClearOnEmptyEntitlements
+                && existingRecord.subscriptionTier != .free
+                && existingRecord.isActive
+
+            if shouldPreserveCachedActivePlan {
+                print("[StoreKit] Preserving active cached plan (\(existingRecord.subscriptionTier.displayName)) because currentEntitlements returned empty without revocation.")
+                self.refreshPublishedState()
+                let ownerId = self.myUserRecordId
+                if !ownerId.isEmpty {
+                    syncPayload = (ownerId, self.lastVerifiedJWS, nil, nil)
+                }
+                return
+            }
+
             if let fetchedJWS = fetchedJWS {
                 self.lastVerifiedJWS = fetchedJWS
             } else if !isActive {
                 self.lastVerifiedJWS = nil
             }
-            
-            self.ownPlan = planToApply
-            self.currentPlan = planToApply
-            self.expiresAt = expiration
-            self.autoRenew = willAutoRenewValue
+
             self.pendingPlan = pendingPlanValue
             self.pendingPlanDate = pendingDateValue
 
@@ -548,15 +722,41 @@ class SubscriptionManager: ObservableObject, @unchecked Sendable {
             )
             self.savedRecord = record
             self.refreshPublishedState()
-            
+
             // JWSの有無にかかわらずトークン取得とD1プラン同期を実行
             let ownerId = self.myUserRecordId
             if !ownerId.isEmpty {
-                Task {
-                    await self.syncTeamPlanWithCloudflare(ownerId: ownerId, jws: fetchedJWS)
+                var unsyncedRevokedJWS: String? = nil
+                if !isActive, let rJWS = revokedJWS, let rId = revokedTxnIdStr {
+                    let syncedSet = Set(UserDefaults.standard.stringArray(forKey: self.syncedRevokedTransactionIdsKey) ?? [])
+                    if !syncedSet.contains(rId) {
+                        unsyncedRevokedJWS = rJWS
+                    }
                 }
+                let jwsForServer = fetchedJWS ?? unsyncedRevokedJWS
+                syncPayload = (ownerId, jwsForServer, unsyncedRevokedJWS, revokedTxnIdStr)
             }
         }
+
+        if let payload = syncPayload {
+            let performSync: @Sendable () async -> Void = {
+                let ok = await self.syncTeamPlanWithCloudflare(ownerId: payload.ownerId, jws: payload.jwsForServer)
+                if ok, payload.unsyncedRevokedJWS != nil, let rId = payload.revokedTxnIdStr {
+                    var current = UserDefaults.standard.stringArray(forKey: self.syncedRevokedTransactionIdsKey) ?? []
+                    if !current.contains(rId) {
+                        current.append(rId)
+                        if current.count > 50 { current.removeFirst(current.count - 50) }
+                        UserDefaults.standard.set(current, forKey: self.syncedRevokedTransactionIdsKey)
+                    }
+                }
+            }
+            if awaitCloudflareSync {
+                await performSync()
+            } else {
+                Task { await performSync() }
+            }
+        }
+        await refreshIntroOfferEligibility()
     }
 
     // MARK: - Core: 公開状態を保存レコードから同期
@@ -608,7 +808,30 @@ class SubscriptionManager: ObservableObject, @unchecked Sendable {
     // MARK: - 定期チェック
 
     func checkSubscriptionStatus() {
+        let now = Date()
+        let hasExpiredPlan = (savedRecord.subscriptionTier != .free && !savedRecord.isActive)
+        let reachedPendingDate = (pendingPlanDate != nil && now >= pendingPlanDate!)
         refreshPublishedState()
+        if hasExpiredPlan || reachedPendingDate {
+            Task { @MainActor in
+                await self.refreshSubscriptionStatusIfNeeded(minInterval: 15)
+            }
+        }
+    }
+
+    /// フォアグラウンド復帰や期限到来時に、連続呼び出しを抑えつつ StoreKit から最新状態を再取得する
+    @MainActor
+    func refreshSubscriptionStatusIfNeeded(minInterval: TimeInterval = 5) async {
+        guard !isUpdatingEntitlements else { return }
+        if Date().timeIntervalSince(lastStatusSyncAt) < minInterval {
+            return
+        }
+        isUpdatingEntitlements = true
+        defer {
+            isUpdatingEntitlements = false
+            lastStatusSyncAt = Date()
+        }
+        await updateSubscriptionStatus()
     }
 
     // MARK: - 購入（互換性のために残す、内部からは呼ばれない）
@@ -627,20 +850,29 @@ class SubscriptionManager: ObservableObject, @unchecked Sendable {
     }
 
     func getOrCreateDeviceSecret() -> String {
-        if let keychainSecret = KeychainHelper.read(key: deviceSecretKey), keychainSecret.count >= 32 {
-            if UserDefaults.standard.string(forKey: deviceSecretKey) != keychainSecret {
-                UserDefaults.standard.set(keychainSecret, forKey: deviceSecretKey)
+        if let syncedSecret = KeychainHelper.readSynchronizable(key: deviceSecretKey), syncedSecret.count >= 32 {
+            KeychainHelper.saveLocalOnly(key: deviceSecretKey, value: syncedSecret)
+            if UserDefaults.standard.string(forKey: deviceSecretKey) != syncedSecret {
+                UserDefaults.standard.set(syncedSecret, forKey: deviceSecretKey)
             }
-            return keychainSecret
+            return syncedSecret
+        }
+        if let localSecret = KeychainHelper.readLocalOnly(key: deviceSecretKey), localSecret.count >= 32 {
+            let finalSecret = KeychainHelper.saveSynchronizableIfAbsent(key: deviceSecretKey, value: localSecret)
+            UserDefaults.standard.set(finalSecret, forKey: deviceSecretKey)
+            return finalSecret
         }
         if let udSecret = UserDefaults.standard.string(forKey: deviceSecretKey), udSecret.count >= 32 {
-            KeychainHelper.save(key: deviceSecretKey, value: udSecret)
-            return udSecret
+            let finalSecret = KeychainHelper.saveSynchronizableIfAbsent(key: deviceSecretKey, value: udSecret)
+            if finalSecret != udSecret {
+                UserDefaults.standard.set(finalSecret, forKey: deviceSecretKey)
+            }
+            return finalSecret
         }
-        let newSecret = UUID().uuidString + UUID().uuidString
-        KeychainHelper.save(key: deviceSecretKey, value: newSecret)
-        UserDefaults.standard.set(newSecret, forKey: deviceSecretKey)
-        return newSecret
+        let generated = UUID().uuidString + UUID().uuidString
+        let finalSecret = KeychainHelper.saveSynchronizableIfAbsent(key: deviceSecretKey, value: generated)
+        UserDefaults.standard.set(finalSecret, forKey: deviceSecretKey)
+        return finalSecret
     }
 
     var isApiTokenExpiredOrMissing: Bool {
@@ -687,7 +919,12 @@ class SubscriptionManager: ObservableObject, @unchecked Sendable {
     @discardableResult
     func syncTeamPlanWithCloudflare(ownerId: String, jws: String?) async -> Bool {
         guard !ownerId.isEmpty else { return false }
-        
+        return await syncSerialExecutor.enqueue { [self] in
+            await self.performSyncTeamPlanWithCloudflare(ownerId: ownerId, jws: jws)
+        }
+    }
+
+    private func performSyncTeamPlanWithCloudflare(ownerId: String, jws: String?) async -> Bool {
         let urlString = "https://rowpilot-api.rowpilot-jp.workers.dev/auth/verify-receipt"
         let deviceSecret = getOrCreateDeviceSecret()
         
@@ -763,6 +1000,7 @@ class SubscriptionManager: ObservableObject, @unchecked Sendable {
         do {
             try await AppStore.showManageSubscriptions(in: windowScene)
             print("[StoreKit] ✅ Showed manage subscriptions sheet.")
+            await updateSubscriptionStatus()
         } catch {
             // フォールバック：ブラウザでApp Storeを開く
             if let url = URL(string: "https://apps.apple.com/account/subscriptions") {
@@ -791,13 +1029,13 @@ class SubscriptionManager: ObservableObject, @unchecked Sendable {
         // 既に確定済みのユーザーIDがある場合は維持（iCloudオン/オフ切替時のID分裂を防止）
         if let stable = KeychainHelper.read(key: stableUserIdKey) ?? UserDefaults.standard.string(forKey: stableUserIdKey),
            !stable.isEmpty {
-            KeychainHelper.save(key: stableUserIdKey, value: stable)
-            UserDefaults.standard.set(stable, forKey: stableUserIdKey)
+            let finalId = KeychainHelper.saveSynchronizableIfAbsent(key: stableUserIdKey, value: stable)
+            UserDefaults.standard.set(finalId, forKey: stableUserIdKey)
             await MainActor.run {
-                self.myUserRecordId = stable
+                self.myUserRecordId = finalId
             }
-            print("[StoreKit] My Stable User Record ID: \(stable)")
-            await self.syncTeamPlanWithCloudflare(ownerId: stable, jws: self.lastVerifiedJWS)
+            print("[StoreKit] My Stable User Record ID: \(finalId)")
+            await self.syncTeamPlanWithCloudflare(ownerId: finalId, jws: self.lastVerifiedJWS)
             return
         }
 
@@ -816,13 +1054,31 @@ class SubscriptionManager: ObservableObject, @unchecked Sendable {
             }
         }
 
-        KeychainHelper.save(key: stableUserIdKey, value: resolvedId)
-        UserDefaults.standard.set(resolvedId, forKey: stableUserIdKey)
+        let finalId = KeychainHelper.saveSynchronizableIfAbsent(key: stableUserIdKey, value: resolvedId)
+        UserDefaults.standard.set(finalId, forKey: stableUserIdKey)
         await MainActor.run {
-            self.myUserRecordId = resolvedId
+            self.myUserRecordId = finalId
         }
-        print("[StoreKit] Resolved & pinned User Record ID: \(resolvedId)")
-        await self.syncTeamPlanWithCloudflare(ownerId: resolvedId, jws: self.lastVerifiedJWS)
+        print("[StoreKit] Resolved & pinned User Record ID: \(finalId)")
+        await self.syncTeamPlanWithCloudflare(ownerId: finalId, jws: self.lastVerifiedJWS)
+    }
+
+    @MainActor
+    func clearLocalAccountDataAfterDeletion() {
+        apiToken = ""
+        lastVerifiedJWS = nil
+        cloudflareSharedPlan = nil
+        isCloudflareManager = false
+        isSharedManagerPlan = false
+        sharedFromOwnerId = nil
+        authErrorMessage = nil
+        myUserRecordId = ""
+        UserDefaults.standard.removeObject(forKey: stableUserIdKey)
+        UserDefaults.standard.removeObject(forKey: deviceSecretKey)
+        UserDefaults.standard.removeObject(forKey: "RowPilot_LocalUserRecordId")
+        KeychainHelper.delete(key: stableUserIdKey)
+        KeychainHelper.delete(key: deviceSecretKey)
+        refreshPublishedState()
     }
 
     // MARK: - 共有上限

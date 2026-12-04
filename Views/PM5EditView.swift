@@ -152,6 +152,11 @@ struct PM5EditRow: View {
         }
         .padding(.vertical, 6)
         .contentShape(Rectangle())
+        .onDisappear {
+            if isEditing {
+                commitEdit()
+            }
+        }
     }
     
     private func startEditing() {

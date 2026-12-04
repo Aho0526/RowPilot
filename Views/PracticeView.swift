@@ -4,10 +4,12 @@ import SwiftUI
 struct PracticeView: View {
     @EnvironmentObject var ergManager: RowErgManager
     @EnvironmentObject var app: AppViewModel
+    @ObservedObject private var hrSensorManager = HeartRateSensorManager.shared
     @AppStorage("userSubscriptionPlan") private var currentPlan: SubscriptionPlan = .free
     @ObservedObject private var devMode = DeveloperModeManager.shared
     @State private var showingHelp = false
     @State private var showingSubscription = false
+    @State private var showingHRSensorSheet = false
     @State private var pulseScale: CGFloat = 1.0
     @State private var pulseOpacity: Double = 0.6
 
@@ -21,6 +23,9 @@ struct PracticeView: View {
 
                         // MARK: - Connection Hub
                         ConnectionHubView(ergManager: ergManager)
+
+                        // MARK: - Heart Rate Sensor
+                        HeartRateSensorModule(hrManager: hrSensorManager, showingSheet: $showingHRSensorSheet)
 
                         // MARK: - Discovered Devices
                         if ergManager.connectionState == .disconnected && !ergManager.discoveredDevices.isEmpty {
@@ -38,7 +43,7 @@ struct PracticeView: View {
                             showingSubscription: $showingSubscription
                         )
 
-                        if currentPlan.hasTeamFeature {
+                        if SubscriptionManager.shared.ownPlan.hasTeamFeature || CloudflareTeamViewModel.shared.myTeam != nil {
                             TeamManagementModule()
                         } else {
                             JoinTeamModule()
@@ -77,6 +82,9 @@ struct PracticeView: View {
             }
             .sheet(isPresented: $showingHelp) {
                 PracticeHelpView()
+            }
+            .sheet(isPresented: $showingHRSensorSheet) {
+                HeartRateSensorSheet()
             }
             .sheet(isPresented: $showingSubscription) {
                 SubscriptionView()
@@ -332,7 +340,9 @@ struct DiscoveredDevicesPanel: View {
         ) {
             VStack(spacing: 10) {
                 ForEach(ergManager.discoveredDevices, id: \.identifier) { device in
-                    NavigationLink(destination: WorkoutSetupView(ergManager: ergManager)) {
+                    Button(action: {
+                        ergManager.connect(device)
+                    }) {
                         HStack(spacing: 14) {
                             ZStack {
                                 Circle()
@@ -367,12 +377,86 @@ struct DiscoveredDevicesPanel: View {
                                 .stroke(Theme.secondaryAccent.opacity(0.2), lineWidth: 1)
                         )
                     }
-                    .simultaneousGesture(TapGesture().onEnded {
-                        ergManager.connect(device)
-                    })
+                    .buttonStyle(.plain)
                 }
             }
         }
+    }
+}
+
+// MARK: - Heart Rate Sensor Module
+struct HeartRateSensorModule: View {
+    @ObservedObject var hrManager: HeartRateSensorManager
+    @Binding var showingSheet: Bool
+
+    var body: some View {
+        Button(action: {
+            showingSheet = true
+        }) {
+            HStack(spacing: 14) {
+                ZStack {
+                    Circle()
+                        .fill(Color.pink.opacity(0.15))
+                        .frame(width: 40, height: 40)
+                    Image(systemName: hrManager.connectionState == .connected ? "heart.fill" : "heart")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(hrManager.connectionState == .connected ? .pink : Theme.textSecondary)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Heart Rate Sensor".localized)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(Theme.textMain)
+
+                    if hrManager.connectionState == .connected {
+                        let name = hrManager.connectedSensorName ?? "Heart Rate Sensor".localized
+                        if hrManager.heartRate > 0 {
+                            Text("\(name) • \(hrManager.heartRate) bpm")
+                                .font(.caption)
+                                .foregroundColor(.pink)
+                        } else {
+                            Text("\(name) • \("Connected".localized)")
+                                .font(.caption)
+                                .foregroundColor(.green)
+                        }
+                    } else if hrManager.connectionState == .connecting {
+                        Text("Connecting...".localized)
+                            .font(.caption)
+                            .foregroundColor(.orange)
+                    } else {
+                        Text("Not Connected".localized)
+                            .font(.caption)
+                            .foregroundColor(Theme.textSecondary)
+                    }
+                }
+
+                Spacer()
+
+                if hrManager.connectionState == .connected, let battery = hrManager.batteryLevel {
+                    Text("\(battery)%")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundColor(Theme.textSecondary)
+                }
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(Theme.textSecondary.opacity(0.6))
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(.ultraThinMaterial)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(
+                        hrManager.connectionState == .connected
+                            ? Color.pink.opacity(0.35)
+                            : Color.white.opacity(0.08),
+                        lineWidth: 1
+                    )
+            )
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -1178,7 +1262,18 @@ struct TeamManagementModule: View {
                         }
                         .buttonStyle(.plain)
                         .alert("承認待ち", isPresented: $showingPendingAlert) {
-                            Button("OK", role: .cancel) {}
+                            Button("最新状態を確認") {
+                                Task { await teamViewModel.fetchMyTeam() }
+                            }
+                            Button("申請を取り消す", role: .destructive) {
+                                Task {
+                                    _ = await teamViewModel.deleteMember(
+                                        userID: SubscriptionManager.shared.myUserRecordId,
+                                        teamID: team.id
+                                    )
+                                }
+                            }
+                            Button("閉じる", role: .cancel) {}
                         } message: {
                             Text("\(team.name)への参加を申請中です。顧問の承認をお待ちください。")
                         }

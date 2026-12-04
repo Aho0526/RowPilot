@@ -92,7 +92,10 @@ class RiggingManager: ObservableObject {
     }
     
     func saveActiveId() {
-        guard let id = activeConfigId else { return }
+        guard let id = activeConfigId else {
+            try? FileManager.default.removeItem(at: activeIdURL)
+            return
+        }
         do {
             let encoder = JSONEncoder()
             let data = try encoder.encode(id)
@@ -136,5 +139,13 @@ class RiggingManager: ObservableObject {
             saveActiveId()
             objectWillChange.send()
         }
+    }
+
+    func deleteAllConfigs() {
+        configs.removeAll()
+        activeConfigId = nil
+        saveConfigs()
+        saveActiveId()
+        objectWillChange.send()
     }
 }

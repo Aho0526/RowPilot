@@ -157,6 +157,8 @@ struct StationDetailCard: View {
 
     private var keyFormatter: DateFormatter {
         let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TideManager.jstTimeZone
         f.dateFormat = "yyyy-MM-dd"
         return f
     }
@@ -335,7 +337,7 @@ struct StationDetailCard: View {
                                     }
 
                                     // 現在時刻インジケータ
-                                    let currentHour = Calendar.current.component(.hour, from: Date())
+                                    let currentHour = TideManager.jstCalendar.component(.hour, from: Date())
                                     RuleMark(x: .value("Now", currentHour))
                                         .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4]))
                                         .foregroundStyle(Theme.textSecondary)

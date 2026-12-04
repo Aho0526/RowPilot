@@ -10,6 +10,7 @@ struct LandscapeView: View {
     
     // Observe Settings
     @ObservedObject var settingsManager = SettingsManager.shared
+    @ObservedObject private var hrSensorManager = HeartRateSensorManager.shared
     
     // 共有ViewModelsを使用
     private var motionManager: MotionManager { app.motionManager }
@@ -26,6 +27,8 @@ struct LandscapeView: View {
     
     @State private var showSOSOverlay = false
     @State private var showingRowModeSettings = false
+    @State private var showingHRSensorSheet = false
+    @State private var wasRecordingBeforeSaveAlert = false
     
     // UIスロット設定の保存 (UserDefaults / AppStorage)
     @AppStorage("rowModeLeftMetric") private var leftMetricRaw: String = RowModeMetric.chrono.rawValue
@@ -57,12 +60,7 @@ struct LandscapeView: View {
     }
 
     private var formattedPace: String {
-        guard locationManager.currentSpeed > 0 else { return "--:--" }
-        let speedMps = locationManager.currentSpeed / LocationConstants.metersPerSecondToKmPerHour
-        let seconds = LocationConstants.paceReferenceDistance / speedMps
-        let minutes = Int(seconds) / 60
-        let remainingSeconds = Int(seconds) % 60
-        return String(format: "%d:%02d", minutes, remainingSeconds)
+        PaceFormatter.formatPace(fromSpeedKmPerHour: locationManager.currentSpeed)
     }
 
     private var formattedDistance: String {
@@ -70,12 +68,7 @@ struct LandscapeView: View {
     }
 
     private var formattedAveragePace: String {
-        let dist = locationManager.totalDistance
-        guard dist > 0 else { return "--:--" }
-        let paceSeconds = (elapsedTime / dist) * 500
-        let minutes = Int(paceSeconds) / 60
-        let seconds = Int(paceSeconds) % 60
-        return String(format: "%d:%02d", minutes, seconds)
+        PaceFormatter.formatAveragePace(elapsedTime: elapsedTime, distanceMeters: locationManager.totalDistance)
     }
 
     private var formattedStrokeCount: String {
@@ -147,7 +140,7 @@ struct LandscapeView: View {
                                 // GPS情報
                                 if SettingsManager.shared.settings.showGPSAccuracy {
                                     HStack(spacing: 4) {
-                                        if let accuracy = locationManager.previousLocation?.horizontalAccuracy, accuracy >= 0 {
+                                        if let accuracy = locationManager.currentGPSAccuracy, accuracy >= 0 {
                                             Image(systemName: "location.fill")
                                                 .foregroundColor(gpsStrengthColor(accuracy: accuracy))
                                             
@@ -172,6 +165,20 @@ struct LandscapeView: View {
                                             .foregroundColor(Theme.textMain)
                                     }
                                 }
+
+                                // 心拍センサー
+                                Button(action: { showingHRSensorSheet = true }) {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: hrSensorManager.connectionState == .connected ? "heart.fill" : "heart")
+                                            .foregroundColor(hrSensorManager.connectionState == .connected ? .pink : Theme.textSecondary)
+                                        if hrSensorManager.connectionState == .connected {
+                                            Text(hrSensorManager.heartRate > 0 ? "\(hrSensorManager.heartRate)" : "--")
+                                                .font(.system(size: 14, weight: .medium, design: .monospaced))
+                                                .foregroundColor(.pink)
+                                        }
+                                    }
+                                }
+                                .buttonStyle(.plain)
                                 
                                 // Help Button
                                 if SettingsManager.shared.settings.showHelpButtons {
@@ -201,7 +208,7 @@ struct LandscapeView: View {
                             Button(action: {
                                 checkSOSAndShowOverlay()
                             }) {
-                                let isSOSConfigured = !settingsManager.settings.sosContactPhone.isEmpty && !settingsManager.settings.sosUserName.isEmpty
+                                let isSOSConfigured = !settingsManager.settings.sosContactPhone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !settingsManager.settings.sosUserName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                                 Image(systemName: "sos")
                                     .font(.system(size: 20, weight: .bold))
                                     .foregroundColor(.white)
@@ -272,7 +279,7 @@ struct LandscapeView: View {
                                 withAnimation { showingRowModeSettings = false }
                             }
                         
-                        VStack(spacing: 20) {
+                        VStack(spacing: 14) {
                             Text("Display Settings".localized)
                                 .font(.title3)
                                 .bold()
@@ -322,8 +329,8 @@ struct LandscapeView: View {
                             Divider()
                                 .background(Color.white.opacity(0.2))
                                 .padding(.horizontal)
-                            
 
+                            MotionSensitivitySliderView()
                             
                             Button(action: {
                                 withAnimation { showingRowModeSettings = false }
@@ -335,9 +342,9 @@ struct LandscapeView: View {
                                     .background(Theme.accent)
                                     .cornerRadius(20)
                             }
-                            .padding(.top, 10)
+                            .padding(.top, 4)
                         }
-                        .padding(24)
+                        .padding(20)
                         .background(
                             RoundedRectangle(cornerRadius: 16)
                                 .fill(Theme.cardBackground)
@@ -369,24 +376,13 @@ struct LandscapeView: View {
                 statusTimer = nil
                 // 回転によるView破棄時にSOS警報を勝手に止めない (M-8)
             }
-            .id(themeManager.currentPreset)
             .sheet(isPresented: $showingHelp) {
                 RowModeLandscapeHelpView()
             }
+            .sheet(isPresented: $showingHRSensorSheet) {
+                HeartRateSensorSheet()
+            }
         } // GeometryReader end
-        .alert("Save Record".localized, isPresented: $app.showingRowModeSaveAlert) {
-            Button("Save".localized, role: .none) {
-                saveRecord()
-            }
-            Button("Discard".localized, role: .destructive) {
-                discardSession()
-            }
-            Button("Cancel".localized, role: .cancel) {
-                app.resumeSession()
-            }
-        } message: {
-            Text("Save Message".localized)
-        }
         .alert("SOS Warning".localized, isPresented: $showingSOSWarningAlert) {
             Button("Set Contact".localized, role: .cancel) {
                 app.navigateToSOSSettings()
@@ -460,7 +456,7 @@ struct LandscapeView: View {
     
     private func checkSOSAndShowOverlay() {
         let settings = SettingsManager.shared.settings
-        if settings.sosContactPhone.isEmpty || settings.sosUserName.isEmpty {
+        if settings.sosContactPhone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || settings.sosUserName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             showingSOSButtonWarningAlert = true
         } else {
             withAnimation { showSOSOverlay = true }
@@ -469,7 +465,7 @@ struct LandscapeView: View {
     
     private func checkSOSAndStart() {
         let settings = SettingsManager.shared.settings
-        if settings.sosContactPhone.isEmpty || settings.sosUserName.isEmpty {
+        if settings.sosContactPhone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || settings.sosUserName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             showingSOSWarningAlert = true
         } else {
             app.startSession()
@@ -489,13 +485,11 @@ struct LandscapeView: View {
     }
 
     private func exitSession() {
-        app.stopSession()
-        app.lockLandscape()
-        if elapsedTime <= 10.0 {
-            discardSession()
-        } else {
-            app.showingRowModeSaveAlert = true
+        guard app.isSessionActive else {
+            app.resetSession()
+            return
         }
+        app.requestRowModeSaveConfirmation()
     }
 
     private func resetSession() {
@@ -509,7 +503,7 @@ struct LandscapeView: View {
             ? (locationManager.totalDistance / elapsedTime) * LocationConstants.metersPerSecondToKmPerHour
             : 0.0
         
-        let record = RowingRecord(
+        var record = RowingRecord(
             date: startTime,
             duration: elapsedTime,
             distance: locationManager.totalDistance,
@@ -518,8 +512,18 @@ struct LandscapeView: View {
             averagePace: calculateAveragePace(),
             startLocation: app.sessionStartLocation,
             endLocation: getCurrentLocation(),
-            routePoints: locationManager.routePoints.isEmpty ? nil : locationManager.routePoints
+            averageHeartRate: app.rowModeAverageHeartRate,
+            maxHeartRate: app.rowModeMaxHeartRate,
+            dataPoints: app.sessionDataPoints.isEmpty ? nil : app.sessionDataPoints,
+            routePoints: locationManager.routePoints.isEmpty ? nil : locationManager.routePoints,
+            weather: app.captureWeatherSnapshot(),
+            tide: app.captureTideSnapshot(),
+            weightKg: SettingsManager.shared.settings.bodyWeightKg
         )
+        let derivedSplits = WorkoutPayloadBuilder.deriveSplits(from: record)
+        if !derivedSplits.isEmpty {
+            record.splits = derivedSplits
+        }
         recordManager.addRecord(record)
         discardSession()
     }

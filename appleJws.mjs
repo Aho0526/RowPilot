@@ -1,6 +1,11 @@
 import 'reflect-metadata';
 import * as jose from 'jose';
-import { X509Certificate } from '@peculiar/x509';
+import {
+  BasicConstraintsExtension,
+  KeyUsageFlags,
+  KeyUsagesExtension,
+  X509Certificate,
+} from '@peculiar/x509';
 
 /**
  * Apple Root CA - G3 の SHA-256 フィンガープリント。
@@ -10,6 +15,9 @@ import { X509Certificate } from '@peculiar/x509';
  */
 export const APPLE_ROOT_CA_G3_SHA256 =
   "63343abfb89a6a03ebb57e9b3f5fa7be7c4f5c756f3017b3a8c488c3653e9179";
+
+export const APPLE_WWDR_INTERMEDIATE_OID = "1.2.840.113635.100.6.2.1";
+export const APPLE_APP_STORE_JWS_LEAF_OID = "1.2.840.113635.100.6.11.1";
 
 function base64ToBytes(b64) {
   const bin = atob(b64);
@@ -50,6 +58,7 @@ async function sha256Hex(bytes) {
  */
 export async function verifyAppleJWS(jws, opts = {}) {
   const rootSha256 = (opts.rootSha256 || APPLE_ROOT_CA_G3_SHA256).toLowerCase();
+  const requireAppleOids = opts.requireAppleOids ?? !opts.rootSha256;
   const now = opts.now || new Date();
 
   if (typeof jws !== 'string') throw new Error('Invalid JWS');
@@ -58,7 +67,7 @@ export async function verifyAppleJWS(jws, opts = {}) {
 
   const header = JSON.parse(base64UrlDecodeToString(parts[0]));
   if (header.alg !== 'ES256') throw new Error('Unsupported alg');
-  if (!Array.isArray(header.x5c) || header.x5c.length < 2) {
+  if (!Array.isArray(header.x5c) || header.x5c.length < 3) {
     throw new Error('Invalid x5c chain');
   }
 
@@ -67,9 +76,57 @@ export async function verifyAppleJWS(jws, opts = {}) {
   const rootFp = await sha256Hex(base64ToBytes(rootB64));
   if (rootFp !== rootSha256) throw new Error('Untrusted root certificate');
 
-  // 3, 4. チェーン検証
+  // 3, 4. チェーン検証 (署名・発行者一致・有効期限・CA制約・KeyUsage・Apple拡張OID)
   const certs = header.x5c.map((c) => new X509Certificate(c));
+
+  const leafBc = certs[0].getExtension(BasicConstraintsExtension);
+  if (leafBc && leafBc.ca) {
+    throw new Error('Leaf certificate must not be a CA');
+  }
+  const leafKu = certs[0].getExtension(KeyUsagesExtension);
+  if (leafKu && (leafKu.usages & KeyUsageFlags.keyCertSign) !== 0) {
+    throw new Error('Leaf certificate must not allow keyCertSign');
+  }
+  if (requireAppleOids && !certs[0].getExtension(APPLE_APP_STORE_JWS_LEAF_OID)) {
+    throw new Error('Missing Apple App Store JWS leaf OID');
+  }
+
+  let hasWwdrOid = false;
+  for (let i = 1; i < certs.length - 1; i++) {
+    const bc = certs[i].getExtension(BasicConstraintsExtension);
+    if (!bc || !bc.ca) {
+      throw new Error('Intermediate certificate lacks CA basic constraints');
+    }
+    if (typeof bc.pathLength === 'number') {
+      const subordinateCaCount = i - 1;
+      if (subordinateCaCount > bc.pathLength) {
+        throw new Error('Intermediate certificate pathLength exceeded');
+      }
+    }
+    const ku = certs[i].getExtension(KeyUsagesExtension);
+    if (ku && (ku.usages & KeyUsageFlags.keyCertSign) === 0) {
+      throw new Error('Intermediate certificate lacks keyCertSign usage');
+    }
+    if (requireAppleOids && !ku) {
+      throw new Error('Intermediate certificate lacks KeyUsage extension');
+    }
+    if (certs[i].getExtension(APPLE_WWDR_INTERMEDIATE_OID)) {
+      hasWwdrOid = true;
+    }
+  }
+  if (requireAppleOids && !hasWwdrOid) {
+    throw new Error('Missing Apple WWDR intermediate OID');
+  }
+
+  const rootBc = certs[certs.length - 1].getExtension(BasicConstraintsExtension);
+  if (rootBc && !rootBc.ca) {
+    throw new Error('Root certificate lacks CA basic constraints');
+  }
+
   for (let i = 0; i < certs.length - 1; i++) {
+    if (certs[i].issuer !== certs[i + 1].subject) {
+      throw new Error('Certificate issuer mismatch');
+    }
     const ok = await certs[i].verify({
       publicKey: certs[i + 1].publicKey,
       signatureOnly: true,

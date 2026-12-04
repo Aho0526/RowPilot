@@ -1,6 +1,24 @@
 import Foundation
 import Combine
 
+private struct LossyDecodableArray<Element: Decodable>: Decodable {
+    private struct AnyDecodable: Decodable {}
+    let elements: [Element]
+
+    init(from decoder: Decoder) throws {
+        var container = try decoder.unkeyedContainer()
+        var decoded: [Element] = []
+        while !container.isAtEnd {
+            if let element = try? container.decode(Element.self) {
+                decoded.append(element)
+            } else {
+                _ = try? container.decode(AnyDecodable.self)
+            }
+        }
+        self.elements = decoded
+    }
+}
+
 @MainActor
 class CloudflareTeamViewModel: ObservableObject {
     static let shared = CloudflareTeamViewModel()
@@ -8,10 +26,32 @@ class CloudflareTeamViewModel: ObservableObject {
     @Published var teams: [Team] = []
     @Published var members: [CloudflareUser] = []
     @Published var teamWorkouts: [CloudflareWorkoutRecord] = []
+    @Published var assignments: [TeamAssignment] = []
+    @Published var hasLoadedTeamWorkouts = false
+    @Published var teamWorkoutsLoadFailed = false
+    @Published var hasMoreTeamWorkouts = false
+    @Published var isLoadingMoreWorkouts = false
+    @Published var webCoaches: [WebCoachAccount] = []
+    @Published var pendingWebAuthCode: String? = nil
     @Published var isLoading = false
     @Published var errorMessage: String? = nil
-    
+
+    private let workoutPageSize = 500
     private var cancellables = Set<AnyCancellable>()
+
+    private func endpointURL(pathSegments: [String], queryItems: [URLQueryItem] = []) -> URL? {
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "rowpilot-api.rowpilot-jp.workers.dev"
+        let encodedPath = pathSegments
+            .map { $0.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? $0 }
+            .joined(separator: "/")
+        components.percentEncodedPath = "/" + encodedPath
+        if !queryItems.isEmpty {
+            components.queryItems = queryItems
+        }
+        return components.url
+    }
     
     init() {
         print("▶ init Cloudflare VM")
@@ -28,6 +68,7 @@ class CloudflareTeamViewModel: ObservableObject {
     @Published var myRole: String? = nil
     
     private func ensureValidToken() async -> String {
+        await SubscriptionManager.shared.awaitPendingPlanSync()
         await SubscriptionManager.shared.ensureValidApiToken()
         return SubscriptionManager.shared.apiToken
     }
@@ -63,8 +104,7 @@ class CloudflareTeamViewModel: ObservableObject {
     func fetchMyTeam() async {
         let userID = SubscriptionManager.shared.myUserRecordId
         guard !userID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        let urlString = "https://rowpilot-api.rowpilot-jp.workers.dev/users/\(userID)/team"
-        guard let url = URL(string: urlString) else { return }
+        guard let url = endpointURL(pathSegments: ["users", userID, "team"]) else { return }
         
         let request = URLRequest(url: url)
         
@@ -75,9 +115,7 @@ class CloudflareTeamViewModel: ObservableObject {
                     // 返り値が null (所属チームなし) の場合を考慮
                     let responseString = String(data: data, encoding: .utf8) ?? ""
                     if responseString == "null" {
-                        self.myTeam = nil
-                        self.myRole = nil
-                        SubscriptionManager.shared.setCloudflareTeamRole(role: nil, teamPlan: nil, isSuspended: false)
+                        clearLocalTeamMembershipState()
                         return
                     }
                     
@@ -89,18 +127,59 @@ class CloudflareTeamViewModel: ObservableObject {
                     // アーカイブ猶予期間（30日間）終了後は権限共有を停止する
                     SubscriptionManager.shared.setCloudflareTeamRole(
                         role: self.myRole?.lowercased(),
-                        teamPlan: SubscriptionPlan(rawValue: decodedTeam.plan),
+                        hasManagerShare: decodedTeam.hasMyManagerShare,
+                        teamPlan: SubscriptionPlan.parse(decodedTeam.plan),
                         isSuspended: decodedTeam.isSuspended
                     )
-                } else if httpResponse.statusCode == 404 {
-                    self.myTeam = nil
-                    self.myRole = nil
-                    SubscriptionManager.shared.setCloudflareTeamRole(role: nil, teamPlan: nil, isSuspended: false)
+                } else if httpResponse.statusCode == 401 || httpResponse.statusCode == 403 || httpResponse.statusCode == 404 {
+                    clearLocalTeamMembershipState()
                 }
             }
         } catch {
             print("Fetch My Team Error:", error)
             // ネットワークエラー等の場合はキャッシュ状態を維持するため、上書きしない
+        }
+    }
+
+    private func clearLocalTeamMembershipState() {
+        self.myTeam = nil
+        self.myRole = nil
+        self.members = []
+        self.teamWorkouts = []
+        self.assignments = []
+        self.hasLoadedTeamWorkouts = false
+        self.teamWorkoutsLoadFailed = false
+        self.hasMoreTeamWorkouts = false
+        SubscriptionManager.shared.setCloudflareTeamRole(role: nil, teamPlan: nil, isSuspended: false)
+    }
+
+    func deleteAccount() async -> (success: Bool, errorMessage: String?) {
+        guard let url = endpointURL(pathSegments: ["users", "me"]) else {
+            return (false, "Invalid URL")
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "DELETE"
+
+        do {
+            let (data, response) = try await authorizedData(for: request)
+            if let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) {
+                self.myTeam = nil
+                self.myRole = nil
+                self.members = []
+                self.teamWorkouts = []
+                self.assignments = []
+                self.webCoaches = []
+                self.hasLoadedTeamWorkouts = false
+                self.teamWorkoutsLoadFailed = false
+                self.hasMoreTeamWorkouts = false
+                SubscriptionManager.shared.clearLocalAccountDataAfterDeletion()
+                return (true, nil)
+            } else {
+                let errStr = cleanErrorMessage(from: data, fallback: "アカウントの削除に失敗しました。")
+                return (false, errStr)
+            }
+        } catch {
+            return (false, error.localizedDescription)
         }
     }
     
@@ -110,8 +189,13 @@ class CloudflareTeamViewModel: ObservableObject {
         errorMessage = nil
         
         let ownerID = SubscriptionManager.shared.myUserRecordId
-        let urlString = "https://rowpilot-api.rowpilot-jp.workers.dev/teams?id=\(teamID)&requester_id=\(ownerID)"
-        guard let url = URL(string: urlString) else {
+        guard let url = endpointURL(
+            pathSegments: ["teams"],
+            queryItems: [
+                URLQueryItem(name: "id", value: teamID),
+                URLQueryItem(name: "requester_id", value: ownerID)
+            ]
+        ) else {
             errorMessage = "Invalid URL"
             return
         }
@@ -143,8 +227,7 @@ class CloudflareTeamViewModel: ObservableObject {
         isLoading = true
         errorMessage = nil
         
-        let urlString = "https://rowpilot-api.rowpilot-jp.workers.dev/teams/\(teamID)"
-        guard let url = URL(string: urlString) else {
+        guard let url = endpointURL(pathSegments: ["teams", teamID]) else {
             errorMessage = "Invalid URL"
             isLoading = false
             return false
@@ -185,8 +268,7 @@ class CloudflareTeamViewModel: ObservableObject {
         defer { isLoading = false }
         errorMessage = nil
         
-        let urlString = "https://rowpilot-api.rowpilot-jp.workers.dev/teams/create"
-        guard let url = URL(string: urlString) else {
+        guard let url = endpointURL(pathSegments: ["teams", "create"]) else {
             errorMessage = "Invalid URL"
             return
         }
@@ -243,8 +325,7 @@ class CloudflareTeamViewModel: ObservableObject {
     // MARK: - Users Management
     
     func fetchMembers(teamID: String) async {
-        let urlString = "https://rowpilot-api.rowpilot-jp.workers.dev/teams/\(teamID)/members"
-        guard let url = URL(string: urlString) else { return }
+        guard let url = endpointURL(pathSegments: ["teams", teamID, "members"]) else { return }
         
         let request = URLRequest(url: url)
         
@@ -259,17 +340,24 @@ class CloudflareTeamViewModel: ObservableObject {
         }
     }
     
-    func createUser(userID: String, displayName: String, email: String?, isGhost: Int, entitlement: String) async -> Bool {
-        let urlString = "https://rowpilot-api.rowpilot-jp.workers.dev/users"
-        guard let url = URL(string: urlString) else {
+    func createUser(
+        userID: String,
+        displayName: String,
+        email: String?,
+        isGhost: Int,
+        entitlement: String,
+        weightKg: Double? = nil,
+        includeWeight: Bool = false
+    ) async -> Bool {
+        guard let url = endpointURL(pathSegments: ["users"]) else {
             self.errorMessage = "Invalid URL"
             return false
         }
-        
+
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        
+
         var body: [String: Any] = [
             "id": userID,
             "display_name": displayName,
@@ -279,6 +367,9 @@ class CloudflareTeamViewModel: ObservableObject {
         ]
         if let email = email {
             body["email"] = email
+        }
+        if includeWeight {
+            body["weight_kg"] = weightKg as Any? ?? NSNull()
         }
         
         do {
@@ -302,8 +393,7 @@ class CloudflareTeamViewModel: ObservableObject {
     }
     
     func joinTeam(inviteCode: String, userID: String) async -> Bool {
-        let urlString = "https://rowpilot-api.rowpilot-jp.workers.dev/teams/join"
-        guard let url = URL(string: urlString) else {
+        guard let url = endpointURL(pathSegments: ["teams", "join"]) else {
             self.errorMessage = "Invalid URL"
             return false
         }
@@ -345,16 +435,17 @@ class CloudflareTeamViewModel: ObservableObject {
         if let team = self.myTeam, myRole != "pending" {
             await fetchMembers(teamID: team.id)
             await fetchTeamWorkouts(teamID: team.id)
+            await fetchAssignments(teamID: team.id)
         }
     }
     
     func deleteMember(userID: String, teamID: String, deleteRecords: Bool = false) async -> Bool {
         let requesterId = SubscriptionManager.shared.myUserRecordId
-        var urlString = "https://rowpilot-api.rowpilot-jp.workers.dev/teams/\(teamID)/members/\(userID)?requester_id=\(requesterId)"
+        var queryItems = [URLQueryItem(name: "requester_id", value: requesterId)]
         if deleteRecords {
-            urlString += "&delete_records=1"
+            queryItems.append(URLQueryItem(name: "delete_records", value: "1"))
         }
-        guard let url = URL(string: urlString) else {
+        guard let url = endpointURL(pathSegments: ["teams", teamID, "members", userID], queryItems: queryItems) else {
             self.errorMessage = "Invalid URL"
             return false
         }
@@ -365,9 +456,18 @@ class CloudflareTeamViewModel: ObservableObject {
         do {
             let (data, response) = try await authorizedData(for: request)
             if let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) {
-                await fetchMembers(teamID: teamID)
-                if deleteRecords {
-                    await fetchTeamWorkouts(teamID: teamID)
+                if userID == SubscriptionManager.shared.myUserRecordId {
+                    self.myTeam = nil
+                    self.myRole = nil
+                    self.members = []
+                    self.teamWorkouts = []
+                    SubscriptionManager.shared.setCloudflareTeamRole(role: nil, teamPlan: nil, isSuspended: false)
+                    NotificationCenter.default.post(name: NSNotification.Name("TeamJoinStatusChanged"), object: nil)
+                } else {
+                    await fetchMembers(teamID: teamID)
+                    if deleteRecords {
+                        await fetchTeamWorkouts(teamID: teamID)
+                    }
                 }
                 return true
             } else {
@@ -397,9 +497,8 @@ class CloudflareTeamViewModel: ObservableObject {
         return success
     }
     
-    func updateMemberRole(userID: String, role: String, teamID: String) async -> Bool {
-        let urlString = "https://rowpilot-api.rowpilot-jp.workers.dev/teams/\(teamID)/members/\(userID)/role"
-        guard let url = URL(string: urlString) else {
+    func updateMemberRole(userID: String, role: String, hasManagerShare: Bool? = nil, teamID: String) async -> Bool {
+        guard let url = endpointURL(pathSegments: ["teams", teamID, "members", userID, "role"]) else {
             self.errorMessage = "Invalid URL"
             return false
         }
@@ -408,10 +507,13 @@ class CloudflareTeamViewModel: ObservableObject {
         request.httpMethod = "PUT"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "role": role,
             "requester_id": SubscriptionManager.shared.myUserRecordId
         ]
+        if let hasManagerShare = hasManagerShare {
+            body["has_manager_share"] = hasManagerShare
+        }
         
         do {
             request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [])
@@ -435,8 +537,7 @@ class CloudflareTeamViewModel: ObservableObject {
         defer { isLoading = false }
         errorMessage = nil
 
-        let urlString = "https://rowpilot-api.rowpilot-jp.workers.dev/teams/\(teamID)/transfer-ownership"
-        guard let url = URL(string: urlString) else {
+        guard let url = endpointURL(pathSegments: ["teams", teamID, "transfer-ownership"]) else {
             self.errorMessage = "Invalid URL"
             return false
         }
@@ -467,8 +568,7 @@ class CloudflareTeamViewModel: ObservableObject {
         defer { isLoading = false }
         errorMessage = nil
 
-        let urlString = "https://rowpilot-api.rowpilot-jp.workers.dev/teams/\(teamID)/reset-invite-code"
-        guard let url = URL(string: urlString) else {
+        guard let url = endpointURL(pathSegments: ["teams", teamID, "reset-invite-code"]) else {
             self.errorMessage = "Invalid URL"
             return nil
         }
@@ -496,8 +596,7 @@ class CloudflareTeamViewModel: ObservableObject {
 
     func resetMemberAuth(teamID: String, userID: String) async -> Bool {
         errorMessage = nil
-        let urlString = "https://rowpilot-api.rowpilot-jp.workers.dev/teams/\(teamID)/members/\(userID)/reset-auth"
-        guard let url = URL(string: urlString) else {
+        guard let url = endpointURL(pathSegments: ["teams", teamID, "members", userID, "reset-auth"]) else {
             self.errorMessage = "Invalid URL"
             return false
         }
@@ -522,29 +621,52 @@ class CloudflareTeamViewModel: ObservableObject {
     
     // MARK: - Workouts
     
-    func fetchTeamWorkouts(teamID: String) async {
-        let urlString = "https://rowpilot-api.rowpilot-jp.workers.dev/teams/\(teamID)/workouts"
-        guard let url = URL(string: urlString) else { return }
+    func fetchTeamWorkouts(teamID: String, reset: Bool = true) async {
+        let offset = reset ? 0 : self.teamWorkouts.count
+        guard let url = endpointURL(
+            pathSegments: ["teams", teamID, "workouts"],
+            queryItems: [
+                URLQueryItem(name: "limit", value: "\(workoutPageSize)"),
+                URLQueryItem(name: "offset", value: "\(offset)")
+            ]
+        ) else { return }
         
         let request = URLRequest(url: url)
         
         do {
             let (data, response) = try await authorizedData(for: request)
             if let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) {
-                let decoded = try JSONDecoder().decode([CloudflareWorkoutRecord].self, from: data)
-                self.teamWorkouts = decoded
-                print("▶ fetchTeamWorkouts Success: loaded \(decoded.count) workouts")
+                let decoded = (try? JSONDecoder().decode(LossyDecodableArray<CloudflareWorkoutRecord>.self, from: data).elements) ?? []
+                if reset {
+                    self.teamWorkouts = decoded
+                } else {
+                    let existingIds = Set(self.teamWorkouts.map { $0.id })
+                    let appended = decoded.filter { !existingIds.contains($0.id) }
+                    self.teamWorkouts.append(contentsOf: appended)
+                }
+                self.hasLoadedTeamWorkouts = true
+                self.teamWorkoutsLoadFailed = false
+                self.hasMoreTeamWorkouts = decoded.count >= workoutPageSize
+                print("▶ fetchTeamWorkouts Success: loaded \(decoded.count) workouts (total=\(self.teamWorkouts.count))")
             } else {
+                self.teamWorkoutsLoadFailed = true
                 print("▶ fetchTeamWorkouts Error: HTTP Status mismatch")
             }
         } catch {
+            self.teamWorkoutsLoadFailed = true
             print("Fetch Workouts Error:", error)
         }
     }
+
+    func fetchMoreTeamWorkouts(teamID: String) async {
+        guard hasMoreTeamWorkouts && !isLoadingMoreWorkouts else { return }
+        isLoadingMoreWorkouts = true
+        defer { isLoadingMoreWorkouts = false }
+        await fetchTeamWorkouts(teamID: teamID, reset: false)
+    }
     
     func saveWorkout(_ record: CloudflareWorkoutRecord) async -> Bool {
-        let urlString = "https://rowpilot-api.rowpilot-jp.workers.dev/workouts"
-        guard let url = URL(string: urlString) else {
+        guard let url = endpointURL(pathSegments: ["workouts"]) else {
             self.errorMessage = "Invalid URL"
             return false
         }
@@ -574,8 +696,10 @@ class CloudflareTeamViewModel: ObservableObject {
 
     func deleteWorkout(recordID: String, teamID: String) async -> Bool {
         let requesterId = SubscriptionManager.shared.myUserRecordId
-        let urlString = "https://rowpilot-api.rowpilot-jp.workers.dev/workouts/\(recordID)?requester_id=\(requesterId)"
-        guard let url = URL(string: urlString) else { return false }
+        guard let url = endpointURL(
+            pathSegments: ["workouts", recordID],
+            queryItems: [URLQueryItem(name: "requester_id", value: requesterId)]
+        ) else { return false }
         
         var request = URLRequest(url: url)
         request.httpMethod = "DELETE"
@@ -596,6 +720,391 @@ class CloudflareTeamViewModel: ObservableObject {
         } catch {
             self.errorMessage = error.localizedDescription
             print("▶ deleteWorkout Error: \(error)")
+            return false
+        }
+    }
+
+    // MARK: - Web Dashboard & Web Coaches
+
+    func updateTeamSlug(teamID: String, slug: String) async -> Bool {
+        errorMessage = nil
+        guard let url = endpointURL(pathSegments: ["teams", teamID, "slug"]) else {
+            self.errorMessage = "Invalid URL"
+            return false
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "PUT"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+
+        do {
+            request.httpBody = try JSONSerialization.data(withJSONObject: ["slug": slug], options: [])
+            let (data, response) = try await authorizedData(for: request)
+            if let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) {
+                await fetchMyTeam()
+                return true
+            } else {
+                self.errorMessage = cleanErrorMessage(from: data, fallback: "チームURLの更新に失敗しました。")
+                return false
+            }
+        } catch {
+            self.errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func fetchWebCoaches(teamID: String) async {
+        guard let url = endpointURL(pathSegments: ["teams", teamID, "web-coaches"]) else { return }
+
+        let request = URLRequest(url: url)
+        do {
+            let (data, response) = try await authorizedData(for: request)
+            if let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) {
+                let decoded = try JSONDecoder().decode([WebCoachAccount].self, from: data)
+                self.webCoaches = decoded
+            }
+        } catch {
+            print("Fetch Web Coaches Error:", error)
+        }
+    }
+
+    func inviteWebCoach(teamID: String, displayName: String, email: String, role: String = "coach") async -> WebCoachInviteResult? {
+        errorMessage = nil
+        guard let url = endpointURL(pathSegments: ["teams", teamID, "web-coaches"]) else {
+            self.errorMessage = "Invalid URL"
+            return nil
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+
+        let body: [String: Any] = [
+            "display_name": displayName,
+            "email": email,
+            "role": role
+        ]
+
+        do {
+            request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [])
+            let (data, response) = try await authorizedData(for: request)
+            if let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) {
+                let result = try JSONDecoder().decode(WebCoachInviteResult.self, from: data)
+                await fetchWebCoaches(teamID: teamID)
+                return result
+            } else {
+                self.errorMessage = cleanErrorMessage(from: data, fallback: "Webコーチの招待に失敗しました。")
+                return nil
+            }
+        } catch {
+            self.errorMessage = error.localizedDescription
+            return nil
+        }
+    }
+
+    func reinviteWebCoach(teamID: String, coachID: String) async -> WebCoachInviteResult? {
+        errorMessage = nil
+        guard let url = endpointURL(pathSegments: ["teams", teamID, "web-coaches", coachID, "reinvite"]) else {
+            self.errorMessage = "Invalid URL"
+            return nil
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+
+        do {
+            let (data, response) = try await authorizedData(for: request)
+            if let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) {
+                return try JSONDecoder().decode(WebCoachInviteResult.self, from: data)
+            } else {
+                self.errorMessage = cleanErrorMessage(from: data, fallback: "再招待に失敗しました。")
+                return nil
+            }
+        } catch {
+            self.errorMessage = error.localizedDescription
+            return nil
+        }
+    }
+
+    func deleteWebCoach(teamID: String, coachID: String) async -> Bool {
+        errorMessage = nil
+        guard let url = endpointURL(pathSegments: ["teams", teamID, "web-coaches", coachID]) else {
+            self.errorMessage = "Invalid URL"
+            return false
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "DELETE"
+
+        do {
+            let (data, response) = try await authorizedData(for: request)
+            if let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) {
+                await fetchWebCoaches(teamID: teamID)
+                return true
+            } else {
+                self.errorMessage = cleanErrorMessage(from: data, fallback: "Webコーチの削除に失敗しました。")
+                return false
+            }
+        } catch {
+            self.errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func approveWebSession(code: String) async -> WebAppApprovalResult? {
+        errorMessage = nil
+        guard let url = endpointURL(pathSegments: ["web-auth", "app-session", "approve"]) else {
+            self.errorMessage = "Invalid URL"
+            return nil
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+
+        do {
+            request.httpBody = try JSONSerialization.data(withJSONObject: ["code": code], options: [])
+            let (data, response) = try await authorizedData(for: request)
+            if let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) {
+                return try JSONDecoder().decode(WebAppApprovalResult.self, from: data)
+            } else {
+                self.errorMessage = cleanErrorMessage(from: data, fallback: "Webログインの承認に失敗しました。")
+                return nil
+            }
+        } catch {
+            self.errorMessage = error.localizedDescription
+            return nil
+        }
+    }
+
+    // MARK: - Workout Metadata, Feedback & Assignments
+
+    func updateWorkoutMeta(
+        workoutID: String,
+        teamID: String,
+        notes: String?,
+        rpe: Int?,
+        tags: [String],
+        weightKg: Double?,
+        crewInfo: CrewInfo? = nil,
+        includeCrew: Bool = false
+    ) async -> Bool {
+        errorMessage = nil
+        guard let url = endpointURL(pathSegments: ["workouts", workoutID, "meta"]) else {
+            self.errorMessage = "Invalid URL"
+            return false
+        }
+
+        var body: [String: Any] = [
+            "notes": notes as Any? ?? NSNull(),
+            "rpe": rpe as Any? ?? NSNull(),
+            "weight_kg": weightKg as Any? ?? NSNull(),
+            "tags": tags
+        ]
+        if includeCrew {
+            if let crewInfo,
+               let data = try? JSONEncoder().encode(crewInfo),
+               let json = String(data: data, encoding: .utf8) {
+                body["crew_info"] = json
+                body["crew_member_ids"] = crewInfo.linkedAthleteIds
+            } else {
+                body["crew_info"] = NSNull()
+                body["crew_member_ids"] = []
+            }
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "PUT"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+
+        do {
+            request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [])
+            let (data, response) = try await authorizedData(for: request)
+            if let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) {
+                await fetchTeamWorkouts(teamID: teamID)
+                return true
+            } else {
+                self.errorMessage = cleanErrorMessage(from: data, fallback: "記録の更新に失敗しました。")
+                return false
+            }
+        } catch {
+            self.errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    private struct FeedbackListResponse: Decodable {
+        let items: [WorkoutFeedbackItem]
+    }
+
+    func fetchWorkoutFeedback(workoutID: String) async -> [WorkoutFeedbackItem] {
+        guard let url = endpointURL(pathSegments: ["workouts", workoutID, "feedback"]) else { return [] }
+        do {
+            let (data, response) = try await authorizedData(for: URLRequest(url: url))
+            if let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) {
+                return (try? JSONDecoder().decode(FeedbackListResponse.self, from: data).items) ?? []
+            }
+        } catch {
+            print("Fetch Workout Feedback Error:", error)
+        }
+        return []
+    }
+
+    func postWorkoutFeedback(
+        workoutID: String,
+        teamID: String,
+        stampType: String?,
+        comment: String?
+    ) async -> Bool {
+        errorMessage = nil
+        guard let url = endpointURL(pathSegments: ["workouts", workoutID, "feedback"]) else {
+            self.errorMessage = "Invalid URL"
+            return false
+        }
+
+        var body: [String: Any] = [:]
+        if let stampType, !stampType.isEmpty {
+            body["stamp_type"] = stampType
+        }
+        if let comment, !comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["comment"] = comment
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+
+        do {
+            request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [])
+            let (data, response) = try await authorizedData(for: request)
+            if let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) {
+                await fetchTeamWorkouts(teamID: teamID)
+                return true
+            } else {
+                self.errorMessage = cleanErrorMessage(from: data, fallback: "フィードバックの送信に失敗しました。")
+                return false
+            }
+        } catch {
+            self.errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func deleteWorkoutFeedback(workoutID: String, teamID: String, feedbackID: String) async -> Bool {
+        errorMessage = nil
+        guard let url = endpointURL(pathSegments: ["workouts", workoutID, "feedback", feedbackID]) else {
+            self.errorMessage = "Invalid URL"
+            return false
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "DELETE"
+
+        do {
+            let (data, response) = try await authorizedData(for: request)
+            if let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) {
+                await fetchTeamWorkouts(teamID: teamID)
+                return true
+            } else {
+                self.errorMessage = cleanErrorMessage(from: data, fallback: "コメントの削除に失敗しました。")
+                return false
+            }
+        } catch {
+            self.errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func fetchAssignments(teamID: String, includeArchived: Bool = false) async {
+        let query = includeArchived ? [URLQueryItem(name: "include_archived", value: "1")] : []
+        guard let url = endpointURL(pathSegments: ["teams", teamID, "assignments"], queryItems: query) else { return }
+        do {
+            let (data, response) = try await authorizedData(for: URLRequest(url: url))
+            if let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) {
+                let decoded = (try? JSONDecoder().decode(LossyDecodableArray<TeamAssignment>.self, from: data).elements) ?? []
+                self.assignments = decoded
+            }
+        } catch {
+            print("Fetch Assignments Error:", error)
+        }
+    }
+
+    func createAssignment(
+        teamID: String,
+        title: String,
+        description: String?,
+        targetKind: String,
+        pieceKey: String?,
+        workoutMode: String,
+        targetValue: Double?,
+        startDate: String,
+        dueDate: String
+    ) async -> Bool {
+        errorMessage = nil
+        guard let url = endpointURL(pathSegments: ["teams", teamID, "assignments"]) else {
+            self.errorMessage = "Invalid URL"
+            return false
+        }
+
+        var body: [String: Any] = [
+            "title": title,
+            "target_kind": targetKind,
+            "workout_mode": workoutMode,
+            "start_date": startDate,
+            "due_date": dueDate
+        ]
+        if let description, !description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["description"] = description
+        }
+        if let pieceKey, !pieceKey.isEmpty {
+            body["piece_key"] = pieceKey
+        }
+        if let targetValue {
+            body["target_value"] = targetValue
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+
+        do {
+            request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [])
+            let (data, response) = try await authorizedData(for: request)
+            if let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) {
+                await fetchAssignments(teamID: teamID)
+                return true
+            } else {
+                self.errorMessage = cleanErrorMessage(from: data, fallback: "課題の作成に失敗しました。")
+                return false
+            }
+        } catch {
+            self.errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func deleteAssignment(teamID: String, assignmentID: String, archive: Bool = false) async -> Bool {
+        errorMessage = nil
+        let query = archive ? [URLQueryItem(name: "archive", value: "1")] : []
+        guard let url = endpointURL(pathSegments: ["teams", teamID, "assignments", assignmentID], queryItems: query) else {
+            self.errorMessage = "Invalid URL"
+            return false
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "DELETE"
+
+        do {
+            let (data, response) = try await authorizedData(for: request)
+            if let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) {
+                await fetchAssignments(teamID: teamID)
+                return true
+            } else {
+                self.errorMessage = cleanErrorMessage(from: data, fallback: "課題の削除に失敗しました。")
+                return false
+            }
+        } catch {
+            self.errorMessage = error.localizedDescription
             return false
         }
     }

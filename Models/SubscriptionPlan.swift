@@ -1,8 +1,30 @@
 import Foundation
 
-/// サブスクリプションプラン（free < pro < manager < team < max < organization の順に権限上位）
+/// サブスクリプションプラン（free < pro < manager < team < max の順に権限上位）
 enum SubscriptionPlan: String, Codable, CaseIterable, Identifiable {
-    case free, pro, manager, team, max, organization
+    case free, pro, manager, team, max
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        self = SubscriptionPlan.parse(raw)
+    }
+
+    static func parse(_ raw: String?) -> SubscriptionPlan {
+        guard let normalized = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !normalized.isEmpty else {
+            return .free
+        }
+        if let exact = SubscriptionPlan(rawValue: normalized) {
+            return exact
+        }
+        switch normalized {
+        case "organization", "enterprise":
+            return .max
+        default:
+            return .free
+        }
+    }
 
     var id: String { self.rawValue }
 
@@ -13,7 +35,6 @@ enum SubscriptionPlan: String, Codable, CaseIterable, Identifiable {
         case .manager: return "RowPilot Manager"
         case .team: return "RowPilot Team"
         case .max:  return "RowPilot MAX"
-        case .organization: return "RowPilot Organization"
         }
     }
 
@@ -24,7 +45,6 @@ enum SubscriptionPlan: String, Codable, CaseIterable, Identifiable {
         case .manager: return "¥500 / 月"
         case .team: return "¥1,000 / 月"
         case .max:  return "¥3,000 / 月"
-        case .organization: return "廃止"
         }
     }
 
@@ -35,7 +55,6 @@ enum SubscriptionPlan: String, Codable, CaseIterable, Identifiable {
         case .manager: return "指導者向け機能。Pro機能に加えてPM5最大10台接続や記録共有を開放"
         case .team: return "高校部活やサークル向け。最大30名の部員を一元管理し、マネージャー1名に権限共有"
         case .max:  return "顧問・監督・強豪校向け最上位。最大100名管理、複数指導者体制（管理3名/共有3名）、レースビュー、CSV出力"
-        case .organization: return "最大5人に「マネージャープラン」を共有、7人を管理者として指定、最大200人をメンバーとして追加、AIと対話型の分析機能"
         }
     }
 
@@ -51,8 +70,6 @@ enum SubscriptionPlan: String, Codable, CaseIterable, Identifiable {
             return ["メンバー管理 (最大30名)", "「マネージャープラン」を1名に共有", "チーム内データ集約"]
         case .max:
             return ["【顧問・管理者向け最上位】", "メンバー管理 (最大100名)", "「マネージャープラン」を3名に共有", "管理者を最大3名指定", "レースビュー (エルゴ競走モード)", "練習ログのCSVエクスポート"]
-        case .organization:
-            return ["「マネージャープラン」を最大5人に共有", "7人を管理者として指定", "最大200人をメンバーとして追加", "AIと対話型の分析機能"]
         }
     }
 
@@ -65,7 +82,6 @@ enum SubscriptionPlan: String, Codable, CaseIterable, Identifiable {
         case .manager: return 2
         case .team: return 3
         case .max:  return 4
-        case .organization: return 5
         }
     }
 
@@ -138,7 +154,6 @@ enum SubscriptionPlan: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .team: return 30
         case .max: return 100
-        case .organization: return 200
         default: return 0
         }
     }
@@ -148,7 +163,14 @@ enum SubscriptionPlan: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .team: return 1
         case .max: return 3
-        case .organization: return 5
+        default: return 0
+        }
+    }
+
+    /// チーム管理者(Admin)指定可能枠
+    var adminLimit: Int {
+        switch self {
+        case .max: return 3
         default: return 0
         }
     }
@@ -161,7 +183,6 @@ enum SubscriptionPlan: String, Codable, CaseIterable, Identifiable {
         case .manager: return "rowpilot_manager"
         case .team: return "rowpilot_team"
         case .max: return "rowpilot_max"
-        case .organization: return "rowpilot_org"
         }
     }
 }

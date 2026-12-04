@@ -83,14 +83,26 @@ struct SOSSettingsView: View {
                 }
                 .padding()
             }
+            .scrollDismissesKeyboard(.interactively)
         }
         .navigationTitle("Emergency Contact".localized)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("完了".localized) {
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                }
+            }
+        }
         .onAppear {
             contactName = settingsManager.settings.sosContactName
             contactPhone = settingsManager.settings.sosContactPhone
             userName = settingsManager.settings.sosUserName
             mapSelection = settingsManager.settings.sosMapSelection
+        }
+        .onDisappear {
+            persistSettings()
         }
     }
     
@@ -115,11 +127,15 @@ struct SOSSettingsView: View {
         }
     }
     
-    private func saveSettings() {
-        settingsManager.settings.sosContactName = contactName
-        settingsManager.settings.sosContactPhone = contactPhone
-        settingsManager.settings.sosUserName = userName
+    private func persistSettings() {
+        settingsManager.settings.sosContactName = contactName.trimmingCharacters(in: .whitespacesAndNewlines)
+        settingsManager.settings.sosContactPhone = contactPhone.trimmingCharacters(in: .whitespacesAndNewlines)
+        settingsManager.settings.sosUserName = userName.trimmingCharacters(in: .whitespacesAndNewlines)
         settingsManager.settings.sosMapSelection = mapSelection
+    }
+
+    private func saveSettings() {
+        persistSettings()
         dismiss()
     }
 }

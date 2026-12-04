@@ -1,5 +1,6 @@
 import Foundation
 import CoreMotion
+import Combine
 
 /// # ストロークレート検出アルゴリズム
 ///
@@ -75,19 +76,37 @@ class MotionManager: ObservableObject {
     private var strokePhase: StrokePhase = .idle
     private var troughMinValue: Double = 0.0  // 谷の最小値（最も負の値）
     private var troughTimestamp: Date = Date() // 谷の最小値が現れた時刻
+    private var troughEntryTimestamp: Date = Date() // 谷に入った時刻
     private var strokePolarity: Double = 0.0  // ストローク（キャッチ）時の加速度極性（+1.0 または -1.0）
     private var polarityCandidateSign: Double = 0.0
     private var polarityCandidateStreak: Int = 0
     private var polaritySetAt: Date? = nil
     private var isPolarityConfirmed: Bool = false
 
-    // MARK: - 固定のキャッチ感度閾値
-    private let fixedThreshold: Double = 0.06
+    // MARK: - キャッチ感度閾値（ユーザー設定と同期）
+    private var catchThreshold: Double = 0.10
     private let spmInactivityTimeout: TimeInterval = 6.5
+    private var settingsCancellable: AnyCancellable?
 
     @Published var spm: Int = 0
     @Published var strokeCount: Int = 0
     var onStrokeDetected: (() -> Void)?
+    /// 10Hzに間引いた鉛直軸ヨー角速度(deg/s)通知用（objectWillChange発火を防ぐため非Published）
+    var onYawRateUpdated: ((Double, Date) -> Void)?
+
+    private var yawSampleSum: Double = 0.0
+    private var yawSampleCount: Int = 0
+    private let yawDownsampleFactor: Int = 5
+
+    init() {
+        self.catchThreshold = SettingsManager.shared.settings.accelerationThreshold
+        self.settingsCancellable = SettingsManager.shared.$settings
+            .map(\.accelerationThreshold)
+            .removeDuplicates()
+            .sink { [weak self] newValue in
+                self?.catchThreshold = newValue
+            }
+    }
 
     /// セッション中の有効なSPMサンプルの平均値
     var averageSPM: Int {
@@ -104,7 +123,12 @@ class MotionManager: ObservableObject {
             return
         }
 
-        // 起動時に極性・分散・フィルタ状態を初期化
+        // 起動時にフィルタ・軸・位相・極性・分散状態を初期化
+        axisFilters = [AxisFilterState(), AxisFilterState(), AxisFilterState()]
+        activeAxisIndex = 1
+        strokePhase = .idle
+        troughMinValue = 0.0
+        troughEntryTimestamp = Date()
         strokePolarity = 0.0
         polarityCandidateSign = 0.0
         polarityCandidateStreak = 0
@@ -113,57 +137,102 @@ class MotionManager: ObservableObject {
         varianceX = 0.0
         varianceY = 0.0
         varianceZ = 0.0
-
-        let alpha = 0.01 // 50Hzで約2秒の時定数
+        yawSampleSum = 0.0
+        yawSampleCount = 0
 
         motionManager.deviceMotionUpdateInterval = updateInterval
         motionManager.startDeviceMotionUpdates(to: .main) { [weak self] motion, error in
             guard let self = self, let motion = motion else { return }
-            
-            let ax = motion.userAcceleration.x
-            let ay = motion.userAcceleration.y
-            let az = motion.userAcceleration.z
-            
-            // 全軸を独立したButterworthフィルタで常時平滑化 (M-7)
-            let fx = self.axisFilters[0].apply(raw: ax, b0: self.bwB0, b1: self.bwB1, b2: self.bwB2, a1: self.bwA1, a2: self.bwA2)
-            let fy = self.axisFilters[1].apply(raw: ay, b0: self.bwB0, b1: self.bwB1, b2: self.bwB2, a1: self.bwA1, a2: self.bwA2)
-            let fz = self.axisFilters[2].apply(raw: az, b0: self.bwB0, b1: self.bwB1, b2: self.bwB2, a1: self.bwA1, a2: self.bwA2)
-            let filteredAxes = [fx, fy, fz]
-            
-            // 各軸の振幅の指数移動平均を更新
-            self.varianceX = self.varianceX * (1 - alpha) + abs(ax) * alpha
-            self.varianceY = self.varianceY * (1 - alpha) + abs(ay) * alpha
-            self.varianceZ = self.varianceZ * (1 - alpha) + abs(az) * alpha
-            let variances = [self.varianceX, self.varianceY, self.varianceZ]
-            
-            // ヒステリシス付き動的軸選択
-            if let bestIdx = variances.enumerated().max(by: { $0.element < $1.element })?.offset {
-                let currentVar = variances[self.activeAxisIndex]
-                if bestIdx != self.activeAxisIndex && variances[bestIdx] > currentVar * 1.15 {
-                    self.activeAxisIndex = bestIdx
-                }
-            }
-            
-            let active = filteredAxes[self.activeAxisIndex]
-            self.processFilteredAcceleration(prev: active.prev, cur: active.cur)
+            self.processMotionSample(
+                accX: motion.userAcceleration.x,
+                accY: motion.userAcceleration.y,
+                accZ: motion.userAcceleration.z,
+                rotX: motion.rotationRate.x,
+                rotY: motion.rotationRate.y,
+                rotZ: motion.rotationRate.z,
+                gravX: motion.gravity.x,
+                gravY: motion.gravity.y,
+                gravZ: motion.gravity.z
+            )
         }
     }
 
     // MARK: - センサーデータ処理
 
-    private func processFilteredAcceleration(prev: Double, cur: Double) {
-        let now = Date()
-        
+    func processMotionSample(
+        accX: Double,
+        accY: Double,
+        accZ: Double,
+        rotX: Double,
+        rotY: Double,
+        rotZ: Double,
+        gravX: Double,
+        gravY: Double,
+        gravZ: Double,
+        at now: Date = Date()
+    ) {
+        processAccelerationSample(x: accX, y: accY, z: accZ, at: now)
+
+        let gravNorm = sqrt(gravX * gravX + gravY * gravY + gravZ * gravZ)
+        if gravNorm > 0.1 {
+            let yawRateRad = (rotX * gravX + rotY * gravY + rotZ * gravZ) / gravNorm
+            let yawRateDeg = yawRateRad * 180.0 / .pi
+            yawSampleSum += yawRateDeg
+            yawSampleCount += 1
+            if yawSampleCount >= yawDownsampleFactor {
+                let avgYawDeg = yawSampleSum / Double(yawSampleCount)
+                yawSampleSum = 0.0
+                yawSampleCount = 0
+                onYawRateUpdated?(avgYawDeg, now)
+            }
+        }
+    }
+
+    func processAccelerationSample(x ax: Double, y ay: Double, z az: Double, at now: Date = Date()) {
+        let alpha = 0.02 // 50Hzで約1秒の時定数（縦横回転への追従性を確保）
+
+        // 全軸を独立したButterworthフィルタで常時平滑化 (M-7)
+        let fx = axisFilters[0].apply(raw: ax, b0: bwB0, b1: bwB1, b2: bwB2, a1: bwA1, a2: bwA2)
+        let fy = axisFilters[1].apply(raw: ay, b0: bwB0, b1: bwB1, b2: bwB2, a1: bwA1, a2: bwA2)
+        let fz = axisFilters[2].apply(raw: az, b0: bwB0, b1: bwB1, b2: bwB2, a1: bwA1, a2: bwA2)
+        let filteredAxes = [fx, fy, fz]
+
+        // 各軸のフィルタ後振幅の指数移動平均を更新
+        varianceX = varianceX * (1 - alpha) + abs(fx.cur) * alpha
+        varianceY = varianceY * (1 - alpha) + abs(fy.cur) * alpha
+        varianceZ = varianceZ * (1 - alpha) + abs(fz.cur) * alpha
+        let variances = [varianceX, varianceY, varianceZ]
+
+        // ヒステリシス付き動的軸選択
+        if let bestIdx = variances.enumerated().max(by: { $0.element < $1.element })?.offset {
+            let currentVar = variances[activeAxisIndex]
+            if bestIdx != activeAxisIndex && variances[bestIdx] > currentVar * 1.05 {
+                activeAxisIndex = bestIdx
+                strokePhase = .idle
+                if !isPolarityConfirmed {
+                    strokePolarity = 0.0
+                    polarityCandidateSign = 0.0
+                    polarityCandidateStreak = 0
+                    polaritySetAt = nil
+                }
+            }
+        }
+
+        let active = filteredAxes[activeAxisIndex]
+        processFilteredAcceleration(cur: active.cur, at: now)
+    }
+
+    private func processFilteredAcceleration(cur: Double, at now: Date = Date()) {
         // 停止時はタイムアウトでSPMを0に戻す (M-7)
         if spm > 0, let lastCatch = strokeTimestamps.last, now.timeIntervalSince(lastCatch) > spmInactivityTimeout {
             spm = 0
             strokePhase = .idle
         }
         
-        let threshold = fixedThreshold
+        let threshold = catchThreshold
 
         // 極性決定: 1サンプルのノイズで誤固定しないよう、3サンプル連続の閾値超過で仮決定し、
-        // ストロークが確定するまでは3秒経過でリセット可能とする (M-7)
+        // ストローク未確定のまま無反応が続いた場合は再判定する
         if strokePolarity == 0.0 {
             if abs(cur) > threshold {
                 let sign = cur >= 0 ? 1.0 : -1.0
@@ -182,19 +251,21 @@ class MotionManager: ObservableObject {
                 polarityCandidateSign = 0.0
             }
             if strokePolarity == 0.0 { return }
-        } else if !isPolarityConfirmed, let setAt = polaritySetAt, now.timeIntervalSince(setAt) > 3.0 {
-            // 仮決定後3秒以内に有効なストロークが確定しなかった場合はノイズ誤判定とみなし再判定
-            strokePolarity = 0.0
-            polarityCandidateSign = 0.0
-            polarityCandidateStreak = 0
-            polaritySetAt = nil
-            strokePhase = .idle
-            return
+        } else if !isPolarityConfirmed {
+            let timedOutBeforeFirstStroke = strokeCount == 0 && polaritySetAt.map { now.timeIntervalSince($0) > 3.0 } == true
+            let timedOutAfterFirstStroke = strokeCount == 1 && strokeTimestamps.last.map { now.timeIntervalSince($0) > spmInactivityTimeout } == true
+            if timedOutBeforeFirstStroke || timedOutAfterFirstStroke {
+                strokePolarity = 0.0
+                polarityCandidateSign = 0.0
+                polarityCandidateStreak = 0
+                polaritySetAt = nil
+                strokePhase = .idle
+                return
+            }
         }
 
         // スマホの向きに関わらず「ドライブ時に正、キャッチ時に負」になるよう極性を適用
         let polarizedCur = cur * strokePolarity
-        let polarizedPrev = prev * strokePolarity
 
         // ゼロクロッシング解除のヒステリシス（感度の15% = ゼロライン付近のチャタリング防止）
         let zeroCrossHysteresis = threshold * 0.15
@@ -207,6 +278,7 @@ class MotionManager: ObservableObject {
                 strokePhase = .inTrough
                 troughMinValue = polarizedCur
                 troughTimestamp = now
+                troughEntryTimestamp = now
             }
             // 閾値を上回る正の値を検出 → ドライブ中
             else if polarizedCur > threshold {
@@ -221,14 +293,13 @@ class MotionManager: ObservableObject {
             }
 
             // ゼロクロッシング (負→正): 谷を過ぎてキャッチが始まった瞬間
-            if polarizedPrev < -zeroCrossHysteresis && polarizedCur >= -zeroCrossHysteresis {
+            if polarizedCur >= -zeroCrossHysteresis {
                 // キャッチ時刻: 谷の最小値の時刻
                 registerStroke(at: troughTimestamp)
                 strokePhase = .inDrive
             }
-            // 閾値内に戻った場合（ゼロクロッシングなし）
-            else if polarizedCur > -threshold && polarizedCur < threshold && polarizedPrev < polarizedCur {
-                // 谷が小さすぎてゼロクロッシングせずに戻ったケース → リセット
+            // 一定時間ゼロクロッシングせず閾値内に留まった場合のみリセット
+            else if abs(polarizedCur) < threshold && now.timeIntervalSince(troughEntryTimestamp) > 4.0 {
                 strokePhase = .idle
             }
 
@@ -336,10 +407,13 @@ class MotionManager: ObservableObject {
         // 位相リセット
         strokePhase = .idle
         troughMinValue = 0.0
+        troughEntryTimestamp = Date()
         strokePolarity = 0.0
         polarityCandidateSign = 0.0
         polarityCandidateStreak = 0
         polaritySetAt = nil
         isPolarityConfirmed = false
+        yawSampleSum = 0.0
+        yawSampleCount = 0
     }
 }

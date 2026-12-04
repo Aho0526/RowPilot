@@ -181,6 +181,8 @@ struct RecordDetailView: View {
     
     @State private var editedNotes: String = ""
     @State private var editedTags: [String] = []
+    @State private var editedRPE: Int? = nil
+    @State private var editedWeightText: String = ""
     @State private var newTag: String = ""
     @State private var isEditing = false
     @State private var showingSaveConfirmation = false
@@ -188,6 +190,9 @@ struct RecordDetailView: View {
     @State private var currentCrewInfo: CrewInfo? = nil
     @State private var loadedDataPoints: [WorkoutDataPoint] = []
     @State private var loadedRoutePoints: [LocationData] = []
+    @State private var loadedSplits: [TeamWorkoutSplitItem] = []
+    @State private var loadedWeather: WorkoutWeatherSnapshot? = nil
+    @State private var loadedTide: WorkoutTideSnapshot? = nil
     @State private var showingExpandedMap = false
     @State private var showingDeleteConfirmation = false
     
@@ -211,9 +216,19 @@ struct RecordDetailView: View {
                     if record.startLocation != nil || record.endLocation != nil {
                         mapSection
                     }
+
+                    // Weather / Tide conditions (if captured)
+                    if loadedWeather != nil || loadedTide != nil {
+                        conditionsSection
+                    }
                     
                     // Performance metrics
                     metricsSection
+
+                    // Splits breakdown (if available)
+                    if !loadedSplits.isEmpty {
+                        splitsSection
+                    }
                     
                     // Crew section (PM5/Indoor/Manager以外のRowMode記録のみ表示)
                     if !isIndoorRecord {
@@ -236,6 +251,9 @@ struct RecordDetailView: View {
                             .foregroundColor(Theme.accent)
                         }
                     }
+
+                    // RPE & Weight section
+                    rpeAndWeightSection
                     
                     // Tags section
                     tagsSection
@@ -276,63 +294,75 @@ struct RecordDetailView: View {
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 HStack(spacing: 12) {
-                    // 共有メニュー
-                    HStack(spacing: 8) {
-                        Menu {
-                            Button {
-                                var updated = record
-                                updated.notes = editedNotes
-                                updated.tags = editedTags
-                                updated.crewInfo = currentCrewInfo
-                                WorkoutShareManager.shared.presentShareSheet(for: updated)
+                    if !isEditing {
+                        // 共有メニュー（保存済みの確定データを共有）
+                        HStack(spacing: 8) {
+                            Menu {
+                                Button {
+                                    let latest = resolvedLatestStoredRecord()
+                                    WorkoutShareManager.shared.presentShareSheet(for: latest)
+                                } label: {
+                                    Label("Share RowPilot Data (.rowpilot)".localized, systemImage: "doc.text")
+                                }
+                                
+                                Button {
+                                    if SubscriptionManager.shared.canUseCSVExport {
+                                        let latest = resolvedLatestStoredRecord()
+                                        WorkoutShareManager.shared.presentCSVShareSheet(for: latest)
+                                    } else {
+                                        showMaxPlanAlert = true
+                                    }
+                                } label: {
+                                    if SubscriptionManager.shared.canUseCSVExport {
+                                        Label("Export CSV (.csv)".localized, systemImage: "tablecells")
+                                    } else {
+                                        Label("Export CSV (.csv) 👑".localized, systemImage: "tablecells")
+                                    }
+                                }
+                                
+                                Button {
+                                    let latest = resolvedLatestStoredRecord()
+                                    TeamRecordUploader.shared.uploadManual(record: latest)
+                                } label: {
+                                    Label("チームに共有".localized, systemImage: "person.3.fill")
+                                }
                             } label: {
-                                Label("Share RowPilot Data (.rowpilot)".localized, systemImage: "doc.text")
+                                Image(systemName: "square.and.arrow.up")
+                                    .foregroundColor(Theme.accent)
                             }
                             
                             Button {
-                                if currentPlan.hasCSVExport {
-                                    var updated = record
-                                    updated.notes = editedNotes
-                                    updated.tags = editedTags
-                                    updated.crewInfo = currentCrewInfo
-                                    WorkoutShareManager.shared.presentCSVShareSheet(for: updated)
-                                } else {
-                                    showMaxPlanAlert = true
-                                }
+                                showingShareHelp = true
                             } label: {
-                                if currentPlan.hasCSVExport {
-                                    Label("Export CSV (.csv)".localized, systemImage: "tablecells")
-                                } else {
-                                    Label("Export CSV (.csv) 👑".localized, systemImage: "tablecells")
-                                }
+                                Image(systemName: "questionmark.circle")
+                                    .foregroundColor(Theme.accent)
                             }
-                            
-                            Button {
-                                var recordToUpload = app.recordManager.resolvedRecord(record)
-                                recordToUpload.notes = editedNotes
-                                recordToUpload.tags = editedTags
-                                recordToUpload.crewInfo = currentCrewInfo
-                                TeamRecordUploader.shared.uploadManual(record: recordToUpload)
-                            } label: {
-                                Label("チームに共有".localized, systemImage: "person.3.fill")
-                            }
-                        } label: {
-                            Image(systemName: "square.and.arrow.up")
-                                .foregroundColor(Theme.accent)
                         }
-                        
-                        Button {
-                            showingShareHelp = true
-                        } label: {
-                            Image(systemName: "questionmark.circle")
-                                .foregroundColor(Theme.accent)
+                    } else {
+                        Button("Cancel".localized) {
+                            let stored = resolvedLatestStoredRecord()
+                            editedNotes = stored.notes ?? ""
+                            editedTags = RowingTagPreset.visibleUserTags(from: stored.tags)
+                            editedRPE = stored.rpe
+                            editedWeightText = stored.weightKg.map { String(format: "%.1f", $0) } ?? ""
+                            currentCrewInfo = stored.crewInfo
+                            newTag = ""
+                            isEditing = false
                         }
+                        .foregroundColor(.secondary)
                     }
                     
                     // 編集/保存ボタン
                     Button(isEditing ? "Save".localized : "Edit".localized) {
                         if isEditing {
                             saveChanges()
+                        } else {
+                            let stored = resolvedLatestStoredRecord()
+                            editedNotes = stored.notes ?? ""
+                            editedTags = RowingTagPreset.visibleUserTags(from: stored.tags)
+                            editedRPE = stored.rpe
+                            editedWeightText = stored.weightKg.map { String(format: "%.1f", $0) } ?? ""
+                            currentCrewInfo = stored.crewInfo
                         }
                         isEditing.toggle()
                     }
@@ -341,12 +371,19 @@ struct RecordDetailView: View {
             }
         }
         .onAppear {
-            editedNotes = record.notes ?? ""
-            editedTags = record.tags ?? []
-            currentCrewInfo = record.crewInfo
-            let resolved = app.recordManager.resolvedRecord(record)
+            let latestRecord = app.recordManager.records.first(where: { $0.id == record.id }) ?? record
+            let resolved = app.recordManager.resolvedRecord(latestRecord)
+            editedNotes = resolved.notes ?? ""
+            editedTags = RowingTagPreset.visibleUserTags(from: resolved.tags)
+            editedRPE = resolved.rpe
+            editedWeightText = resolved.weightKg.map { String(format: "%.1f", $0) } ?? ""
+            currentCrewInfo = resolved.crewInfo
             loadedDataPoints = resolved.dataPoints ?? []
             loadedRoutePoints = resolved.routePoints ?? []
+            loadedWeather = resolved.weather
+            loadedTide = resolved.tide
+            let existingSplits = resolved.splits ?? []
+            loadedSplits = existingSplits.isEmpty ? WorkoutPayloadBuilder.deriveSplits(from: resolved) : existingSplits
         }
         .sheet(isPresented: $showCrewSheet) {
             CrewEditSheet(
@@ -458,6 +495,18 @@ struct RecordDetailView: View {
                     MetricCard(icon: "speedometer", label: "Avg Speed".localized, value: record.formattedSpeed)
                 }
                 MetricCard(icon: "timer", label: "Pace".localized, value: record.formattedPace)
+                if let avgWatt = record.averageWatt, avgWatt > 0 {
+                    MetricCard(icon: "bolt.fill", label: "Avg Power".localized, value: "\(avgWatt) W")
+                }
+                if let calories = record.calories, calories > 0 {
+                    MetricCard(icon: "flame.fill", label: "Calories".localized, value: "\(calories) cal")
+                }
+                if let avgHR = record.averageHeartRate, avgHR > 0 {
+                    MetricCard(icon: "heart.fill", label: "Avg HR".localized, value: "\(avgHR) bpm")
+                }
+                if let maxHR = record.maxHeartRate, maxHR > 0 {
+                    MetricCard(icon: "waveform.path.ecg", label: "Max HR".localized, value: "\(maxHR) bpm")
+                }
             }
         }
         .padding()
@@ -533,6 +582,167 @@ struct RecordDetailView: View {
         .glassCardStyle(glowColor: Theme.accent, opacity: 0.08, cornerRadius: 20)
     }
     
+    // MARK: - Conditions & Splits Sections
+    private var conditionsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("環境コンディション", systemImage: "cloud.sun.fill")
+                .font(Theme.subHeaderFont())
+                .foregroundColor(Theme.textMain)
+
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
+                if let weather = loadedWeather {
+                    let tempStr = weather.temperatureC.map { String(format: "%.1f℃", $0) } ?? "--℃"
+                    let rainStr = weather.precipitationProb.map { "降水 \($0)%" } ?? ""
+                    MetricCard(
+                        icon: WeatherManager.symbolAndLabel(for: weather.weatherCode).symbol,
+                        label: weather.label,
+                        value: rainStr.isEmpty ? tempStr : "\(tempStr) / \(rainStr)"
+                    )
+                }
+                if let tide = loadedTide {
+                    let levelStr = tide.tideLevelCm.map { "\($0)cm" } ?? ""
+                    let phaseLabel: String = {
+                        switch tide.phase {
+                        case "rising": return "上げ潮"
+                        case "falling": return "下げ潮"
+                        case "slack": return "潮止まり"
+                        default: return ""
+                        }
+                    }()
+                    let valParts = [tide.tideType, levelStr, phaseLabel].filter { !$0.isEmpty }.joined(separator: " ")
+                    MetricCard(
+                        icon: "water.waves",
+                        label: tide.stationName,
+                        value: valParts.isEmpty ? "-" : valParts
+                    )
+                }
+            }
+        }
+        .padding()
+        .glassCardStyle(glowColor: Theme.accent, opacity: 0.08, cornerRadius: 20)
+    }
+
+    private var splitsSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("スプリット内訳", systemImage: "list.number")
+                .font(Theme.subHeaderFont())
+                .foregroundColor(Theme.textMain)
+
+            VStack(spacing: 6) {
+                HStack {
+                    Text("#").frame(width: 28, alignment: .leading)
+                    Text("距離").frame(maxWidth: .infinity, alignment: .trailing)
+                    Text("時間").frame(maxWidth: .infinity, alignment: .trailing)
+                    Text("/500m").frame(maxWidth: .infinity, alignment: .trailing)
+                    Text("SPM").frame(width: 38, alignment: .trailing)
+                }
+                .font(.caption2.weight(.bold))
+                .foregroundColor(Theme.textSecondary)
+
+                Divider().background(Theme.textSecondary.opacity(0.2))
+
+                ForEach(loadedSplits) { sp in
+                    HStack {
+                        Text(sp.label ?? "\(sp.index)").lineLimit(1).frame(width: 48, alignment: .leading)
+                        Text("\(Int(sp.distanceM.rounded()))m").frame(maxWidth: .infinity, alignment: .trailing)
+                        Text(TeamWorkoutAnalyticsEngine.formatDuration(sp.durationSec)).frame(maxWidth: .infinity, alignment: .trailing)
+                        Text(TeamWorkoutAnalyticsEngine.formatSplit(sp.paceSec)).frame(maxWidth: .infinity, alignment: .trailing)
+                        Text(sp.spm.map { "\($0)" } ?? "-").frame(width: 38, alignment: .trailing)
+                    }
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundColor(Theme.textMain)
+                }
+            }
+        }
+        .padding()
+        .glassCardStyle(glowColor: Theme.accent, opacity: 0.08, cornerRadius: 20)
+    }
+
+    // MARK: - RPE & Weight Section
+    private var rpeAndWeightSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("主観強度 RPE・体重", systemImage: "gauge.with.dots.needle.67percent")
+                .font(Theme.subHeaderFont())
+                .foregroundColor(Theme.textMain)
+
+            if isEditing {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("RPE 1〜10")
+                        .font(.caption)
+                        .foregroundColor(Theme.textSecondary)
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            Button("未設定") { editedRPE = nil }
+                                .font(.caption.weight(.bold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(editedRPE == nil ? Theme.accent : Color.white.opacity(0.1))
+                                .foregroundColor(editedRPE == nil ? .white : Theme.textSecondary)
+                                .cornerRadius(8)
+
+                            ForEach(1...10, id: \.self) { level in
+                                Button("\(level)") { editedRPE = level }
+                                    .font(.caption.weight(.bold))
+                                    .frame(width: 32, height: 30)
+                                    .background(editedRPE == level ? Theme.accent : Color.white.opacity(0.1))
+                                    .foregroundColor(editedRPE == level ? .white : Theme.textMain)
+                                    .cornerRadius(8)
+                            }
+                        }
+                    }
+
+                    HStack {
+                        Text("記録時の体重 (kg)")
+                            .font(.caption)
+                            .foregroundColor(Theme.textSecondary)
+                        Spacer()
+                        TextField("例: 68.5", text: $editedWeightText)
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 90)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Theme.background.opacity(0.5))
+                            .cornerRadius(8)
+                            .foregroundColor(Theme.textMain)
+                    }
+                }
+            } else {
+                HStack(spacing: 16) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("RPE")
+                            .font(.caption)
+                            .foregroundColor(Theme.textSecondary)
+                        Text(editedRPE.map { "\($0) / 10" } ?? "未設定")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundColor(editedRPE != nil ? Theme.accent : Theme.textSecondary)
+                    }
+                    Spacer()
+                    let displayWeight = Double(editedWeightText) ?? SettingsManager.shared.settings.bodyWeightKg
+                    if let w = displayWeight, (20.0...250.0).contains(w) {
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Text("体重 / 補正")
+                                .font(.caption)
+                                .foregroundColor(Theme.textSecondary)
+                            if isIndoorRecord, let adj = TeamWorkoutAnalyticsEngine.adjustedSplitSec(rawSplitSec: record.averagePace, weightKg: w) {
+                                Text("\(String(format: "%.1f", w))kg / \(TeamWorkoutAnalyticsEngine.formatSplit(adj))")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundColor(Theme.textMain)
+                            } else {
+                                Text("\(String(format: "%.1f", w)) kg")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundColor(Theme.textMain)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .padding()
+        .glassCardStyle(glowColor: Theme.accent, opacity: 0.08, cornerRadius: 20)
+    }
+
     // MARK: - Tags Section
     private var tagsSection: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -541,6 +751,30 @@ struct RecordDetailView: View {
                 .foregroundColor(Theme.textMain)
             
             if isEditing {
+                // 定番プリセット
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(RowingTagPreset.allPresets, id: \.self) { preset in
+                            let selected = editedTags.contains(preset)
+                            Button {
+                                if selected {
+                                    editedTags.removeAll { $0 == preset }
+                                } else {
+                                    editedTags.append(preset)
+                                }
+                            } label: {
+                                Text(preset)
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(selected ? Theme.accent : Theme.accent.opacity(0.12))
+                                    .foregroundColor(selected ? .white : Theme.accent)
+                                    .cornerRadius(10)
+                            }
+                        }
+                    }
+                }
+
                 // Tag input
                 HStack {
                     TextField("New Tag".localized, text: $newTag)
@@ -548,8 +782,9 @@ struct RecordDetailView: View {
                         .foregroundColor(Theme.textMain)
                     
                     Button {
-                        if !newTag.isEmpty {
-                            editedTags.append(newTag)
+                        let trimmed = newTag.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty && !editedTags.contains(trimmed) {
+                            editedTags.append(trimmed)
                             newTag = ""
                         }
                     } label: {
@@ -604,8 +839,33 @@ struct RecordDetailView: View {
     }
     
     // MARK: - Save
+    private func latestStoredRecord() -> RowingRecord {
+        app.recordManager.records.first(where: { $0.id == record.id }) ?? record
+    }
+
+    private func resolvedLatestStoredRecord() -> RowingRecord {
+        app.recordManager.resolvedRecord(latestStoredRecord())
+    }
+
     private func saveChanges() {
-        app.recordManager.updateRecord(record.id, notes: editedNotes, tags: editedTags)
+        let existing = latestStoredRecord()
+        let mergedTags = RowingTagPreset.mergePreservingSystemTags(existing: existing.tags, editedVisibleTags: editedTags)
+        let normalizedWeightStr = editedWeightText.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsedWeight: Double? = {
+            if let v = Double(normalizedWeightStr), (20.0...250.0).contains(v) {
+                return (v * 10.0).rounded() / 10.0
+            }
+            return nil
+        }()
+        app.recordManager.updateRecord(
+            record.id,
+            notes: editedNotes,
+            tags: mergedTags,
+            crewInfo: nil,
+            rpe: editedRPE,
+            weightKg: parsedWeight,
+            updateMetaFields: true
+        )
     }
 }
  

@@ -83,13 +83,15 @@ class PM5DeviceMetrics: ObservableObject, Identifiable {
     // インターバル累積 & 記録制御用内部状態
     var accumulatedWorkTime: Double = 0.0
     var accumulatedWorkDistance: Double = 0.0
-    var currentIntervalWorkTime: Double = 0.0
-    var currentIntervalWorkDistance: Double = 0.0
+    @Published var currentIntervalWorkTime: Double = 0.0
+    @Published var currentIntervalWorkDistance: Double = 0.0
+    var intervalStartCalories: Double = 0.0
     var isInWorkInterval: Bool = false
-    var completedIntervalCount: Int = 0
+    @Published var completedIntervalCount: Int = 0
     var lastRecordedTimeOffset: Double = -1.0
     var lastRecordedDistance: Double = -1.0
     var lastActiveStrokeAt: Date? = nil
+    var lastHeartRateAt: Date? = nil
     
     // ワークアウト中の時系列データポイント
     @Published var workoutDataPoints: [WorkoutDataPoint] = []
@@ -210,7 +212,8 @@ class PM5ManagerViewModel: NSObject, ObservableObject {
     @Published var retrievalSpeedHz: Int = 2
     
     // 時系列データ記録タイマー
-    private var dataRecordingTimer: Timer?
+    nonisolated(unsafe) private var dataRecordingTimer: Timer?
+    nonisolated(unsafe) private var activeWorkflowTask: Task<Void, Never>? = nil
     
     /// ワークアウト開始時間
     var workoutStartTime: Date? = nil
@@ -218,11 +221,7 @@ class PM5ManagerViewModel: NSObject, ObservableObject {
     /// CSAFE コマンドのシリアライズキュー（複数デバイスへの送信を1台ずつ順次実行）
     private let commandQueue = CSAFECommandQueue()
     
-    private var pollingTimer: Timer?
     private var lastHaltTime: Date? = nil
-    
-    /// GoReady完了後に送信するワークアウト設定（イベント駆動用）
-    private var pendingWorkoutAfterReset: (distance: Int?, time: Int?, split: Int?)? = nil
     
     // MARK: - Computed Properties
     
@@ -256,6 +255,11 @@ class PM5ManagerViewModel: NSObject, ObservableObject {
             self.retrievalSpeedHz = 2
         }
         centralManager = CBCentralManager(delegate: self, queue: nil)
+    }
+
+    deinit {
+        dataRecordingTimer?.invalidate()
+        activeWorkflowTask?.cancel()
     }
     
 
@@ -300,7 +304,7 @@ class PM5ManagerViewModel: NSObject, ObservableObject {
             if SubscriptionManager.shared.currentPlan == .pro && !DeveloperModeManager.shared.isEnabled {
                 errorMessage = "Pro Plan Limit Notice".localized
             } else {
-                errorMessage = "Max connection limit is \(maxConnections) devices".localized
+                errorMessage = String(format: "Max connection limit is %d devices".localized, maxConnections)
             }
             return
         }
@@ -339,9 +343,11 @@ class PM5ManagerViewModel: NSObject, ObservableObject {
     }
     
     private func reassignDeviceNumbers() {
+        var rebuilt: [UUID: Int] = [:]
         for (index, device) in connectedDevices.enumerated() {
-            deviceNumbers[device.identifier] = index + 1
+            rebuilt[device.identifier] = index + 1
         }
+        deviceNumbers = rebuilt
     }
     
     // MARK: - Custom Name Management
@@ -428,6 +434,8 @@ class PM5ManagerViewModel: NSObject, ObservableObject {
     
     /// 全PM5を切断してリストをクリア
     func disconnectAll() {
+        activeWorkflowTask?.cancel()
+        activeWorkflowTask = nil
         for device in connectedDevices {
             ignoredDeviceIDs.insert(device.identifier)
             commandQueue.removeDevice(for: device.identifier)
@@ -445,6 +453,7 @@ class PM5ManagerViewModel: NSObject, ObservableObject {
         sampleRateCharacteristics.removeAll()
         discoveredDevices.removeAll()
         deviceMetrics.removeAll()
+        deviceNumbers.removeAll()
         showDashboard = false
         workoutDistance = nil
         workoutTime = nil
@@ -494,9 +503,21 @@ class PM5ManagerViewModel: NSObject, ObservableObject {
             print("PM5ManagerVM: 🚨 Invalid CSAFE frame: Missing start/end flags")
             return false
         }
-        // Extended frame の場合、アドレス2バイトをスキップしてペイロードを検査
+        // Extended frame の場合、アドレス2バイトをスキップしてペイロードをアンスタッフしてから検査
         let skipCount = (bytes.first == 0xF0) ? 3 : 1  // F0 + Dest + Src vs F1
-        let payload = Array(bytes.dropFirst(skipCount).dropLast())
+        var payload: [UInt8] = []
+        var idx = skipCount
+        let endIdx = bytes.count - 1
+        while idx < endIdx {
+            let b = bytes[idx]
+            if b == 0xF3 && idx + 1 < endIdx {
+                payload.append(0xF0 | bytes[idx + 1])
+                idx += 2
+            } else {
+                payload.append(b)
+                idx += 1
+            }
+        }
         guard payload.count >= 4 else { return true }
         for i in 0..<(payload.count - 3) {
             if payload[i] == 0x13 && payload[i+1] == 0x02 {
@@ -512,25 +533,19 @@ class PM5ManagerViewModel: NSObject, ObservableObject {
         return true
     }
     
-    /// v4: Extended CSAFE Frame を構築 (Concept2仕様 Figure 2)
-    /// Structure: F0 [Dest] [Src] [Stuffed(Frame Contents + Checksum)] F2
-    /// - Checksum: Frame Contents のみの XOR (アドレスを含まない)
-    /// - Byte Stuffing: アドレス + Frame Contents + Checksum に適用
-    /// - Dest: 0xFD (Default secondary), Src: 0x00 (Host)
-    /// CSAFEフレームを構築（パディング、チェックサム、バイトスタッフィング）
-    /// - startFlag: 0xF0 (Standard) または 0xF1 (Extended)
-    /// - Byte Stuffing: アドレス + Frame Contents + Checksum に適用
-    /// - Dest: 0xFD (Default secondary), Src: 0x00 (Host)
     private func buildCSAFEFrame(payload: Data, startFlag: UInt8 = 0xF0) -> Data? {
         if startFlag == 0xF1 {
-            // F1 (Standard/Compact) Frame: F1 [FrameContents] [Checksum] F2
-            // 仕様書通り、アドレスバイト(FD 00)なし、payloadのみでチェックサムを計算
+            // F1 (Standard/Compact) Frame: F1 [Stuffed(FrameContents + Checksum)] F2
             let checksum = calculateCSAFEChecksum(for: payload)
+            var stuffingTarget = Data()
+            stuffingTarget.append(payload)
+            stuffingTarget.append(checksum)
+            let stuffed = byteStuff(stuffingTarget)
+
             var frame = Data()
-            frame.append(0xF1)  // Standard Start Flag
-            frame.append(payload)
-            frame.append(checksum)
-            frame.append(0xF2)  // Stop Flag
+            frame.append(0xF1)
+            frame.append(stuffed)
+            frame.append(0xF2)
             guard validateCSAFEFrame(frame) else { return nil }
             return frame
         }
@@ -874,7 +889,8 @@ class PM5ManagerViewModel: NSObject, ObservableObject {
         workoutStartTime = Date()
         initializeAllMetrics()
         
-        Task {
+        activeWorkflowTask?.cancel()
+        activeWorkflowTask = Task {
             await withTaskGroup(of: Void.self) { group in
                 for device in connectedDevices {
                     group.addTask {
@@ -882,6 +898,7 @@ class PM5ManagerViewModel: NSObject, ObservableObject {
                     }
                 }
             }
+            guard !Task.isCancelled else { return }
             DispatchQueue.main.async {
                 self.isSending = false
                 self.isSaved = false
@@ -892,8 +909,11 @@ class PM5ManagerViewModel: NSObject, ObservableObject {
     /// Variable Interval 専用 v4 ワークフロー
     private func runV4WorkflowVariable(for peripheral: CBPeripheral, intervals: [VariableIntervalEntry]) async {
         let deviceID = peripheral.identifier
-        guard let char = controlCharacteristics[deviceID],
-              let _ = deviceMetrics[deviceID] else { return }
+        guard deviceMetrics[deviceID] != nil else { return }
+        guard let char = controlCharacteristics[deviceID] else {
+            handleV4Failure(deviceID: deviceID, phase: "NO_CONTROL_CHAR")
+            return
+        }
         
         // PHASE 1: TERMINATE
         guard let terminateFrame = buildTerminateExtendedFrame() else {
@@ -902,6 +922,7 @@ class PM5ManagerViewModel: NSObject, ObservableObject {
         let terminateCmd = CSAFECommandQueue.Command(peripheral: peripheral, characteristic: char, frame: terminateFrame, label: "TERMINATE")
         updatePerDeviceStatus(deviceID, to: .resetting)
         let successTerminate = await executeWithRetry(command: terminateCmd, phase: "TERMINATE")
+        guard !Task.isCancelled else { return }
         if !successTerminate { handleV4Failure(deviceID: deviceID, phase: "TERMINATE"); return }
         
         // PHASE 2: POLL
@@ -910,12 +931,13 @@ class PM5ManagerViewModel: NSObject, ObservableObject {
         let pollCmd = CSAFECommandQueue.Command(peripheral: peripheral, characteristic: char, frame: pollFrame, label: "POLL_STATUS")
         
         let timeoutLimit: TimeInterval = 9.0
+        let hardDeadline = Date().addingTimeInterval(20.0)
         var deadline = Date().addingTimeInterval(timeoutLimit)
         var lastObservedState = deviceMetrics[deviceID]?.machineState ?? .unknown
         var isReady = false
         var communicationActive = true
         
-        while Date() < deadline {
+        while Date() < deadline && Date() < hardDeadline && !Task.isCancelled {
             do {
                 try await commandQueue.writeAsync(command: pollCmd)
                 communicationActive = true
@@ -971,115 +993,6 @@ class PM5ManagerViewModel: NSObject, ObservableObject {
         logV4(deviceID: deviceID, phase: "WORKFLOW", retry: 0, state: "Success", message: "Variable Interval ready (\(configPayloads.count) frames).")
     }
 
-    
-    /// 距離ワークアウトを全PM5に送信（Phase 2: CONFIG）
-    private func setWorkoutDistance(meters: Int, split: Int? = nil) {
-        let limitedMeters = min(max(meters, 100), 60000)
-        let minSplit = max(100, Int(ceil(Double(limitedMeters) / 50.0)))
-        let limitedSplit = split != nil ? min(max(split!, minSplit), limitedMeters) : min(max(limitedMeters / 5, minSplit), limitedMeters)
-        
-        // 楽観的UI更新: 送信開始時にダッシュボードを即座に表示
-        isSending = true
-        workoutDistance = limitedMeters
-        workoutSplitDistance = limitedSplit
-        workoutTime = nil
-        workoutSplitTime = nil
-        workoutStartTime = Date()
-        initializeAllMetrics()
-        
-        guard let workoutFrame = buildCSAFEFrame(payload: generateWorkoutCommand(distanceMeters: limitedMeters, splitMeters: limitedSplit)) else {
-            print("PM5ManagerVM: ⛔ Workout frame construction failed")
-            isSending = false
-            return
-        }
-        
-        // ワークアウト設定を全デバイスに送信 (並行)
-        enqueueToAllDevices(
-            frame: workoutFrame,
-            label: "WORKOUT_DIST_\(limitedMeters)m",
-            perDeviceStatus: .configuring
-        ) { [weak self] in
-            DispatchQueue.main.async { [weak self] in
-                guard let self = self else { return }
-                self.isSending = false
-                self.isSaved = false
-                print("PM5ManagerVM: ✅ 距離ワークアウト \(limitedMeters)m (Split: \(limitedSplit)m) を全PM5に送信完了")
-            }
-        }
-    }
-    
-    /// 時間ワークアウトを全PM5に送信（Phase 2: CONFIG）
-    private func setWorkoutTime(seconds: Int, split: Int? = nil) {
-        let limitedSeconds = min(max(seconds, 20), 36000)
-        let minSplit = max(20, Int(ceil(Double(limitedSeconds) / 50.0)))
-        let limitedSplit = split != nil ? min(max(split!, minSplit), limitedSeconds) : min(max(limitedSeconds / 5, minSplit), limitedSeconds)
-        
-        // 楽観的UI更新: 送信開始時にダッシュボードを即座に表示
-        isSending = true
-        workoutTime = limitedSeconds
-        workoutSplitTime = limitedSplit
-        workoutDistance = nil
-        workoutSplitDistance = nil
-        workoutStartTime = Date()
-        initializeAllMetrics()
-        
-        guard let workoutFrame = buildCSAFEFrame(payload: generateWorkoutCommand(timeSeconds: limitedSeconds, splitSeconds: limitedSplit)) else {
-            print("PM5ManagerVM: ⛔ Workout frame construction failed")
-            isSending = false
-            return
-        }
-        
-        // ワークアウト設定を全デバイスに送信 (並行)
-        enqueueToAllDevices(
-            frame: workoutFrame,
-            label: "WORKOUT_TIME_\(limitedSeconds)s",
-            perDeviceStatus: .configuring
-        ) { [weak self] in
-            DispatchQueue.main.async { [weak self] in
-                guard let self = self else { return }
-                self.isSending = false
-                self.isSaved = false
-                print("PM5ManagerVM: ✅ 時間ワークアウト \(limitedSeconds)s (Split: \(limitedSplit)s) を全PM5に送信完了")
-            }
-        }
-    }
-    
-    /// カロリーワークアウトを全PM5に送信（Phase 2: CONFIG）
-    private func setWorkoutCalories(calories: Int, split: Int? = nil) {
-        let limitedCalories = min(max(calories, 5), 65535)
-        let minSplit = max(5, Int(ceil(Double(limitedCalories) / 50.0)))
-        let limitedSplit = split != nil ? min(max(split!, minSplit), limitedCalories) : min(max(limitedCalories / 5, minSplit), limitedCalories)
-        
-        isSending = true
-        workoutCalories = limitedCalories
-        workoutSplitCalories = limitedSplit
-        workoutDistance = nil
-        workoutSplitDistance = nil
-        workoutTime = nil
-        workoutSplitTime = nil
-        workoutStartTime = Date()
-        initializeAllMetrics()
-        
-        guard let workoutFrame = buildCSAFEFrame(payload: generateWorkoutCommand(calories: limitedCalories, splitCalories: limitedSplit)) else {
-            print("PM5ManagerVM: ⛔ Workout frame construction failed")
-            isSending = false
-            return
-        }
-        
-        enqueueToAllDevices(
-            frame: workoutFrame,
-            label: "WORKOUT_CALS_\(limitedCalories)cal",
-            perDeviceStatus: .configuring
-        ) { [weak self] in
-            DispatchQueue.main.async { [weak self] in
-                guard let self = self else { return }
-                self.isSending = false
-                self.isSaved = false
-                print("PM5ManagerVM: ✅ カロリーワークアウト \(limitedCalories)cal (Split: \(limitedSplit)cal) を全PM5に送信完了")
-            }
-        }
-    }
-    
     private func resetMetricsState(_ metrics: PM5DeviceMetrics, status: PM5DeviceMetrics.ConfigStatus = .resetting) {
         metrics.distance = 0
         metrics.elapsedTime = 0
@@ -1097,6 +1010,7 @@ class PM5ManagerViewModel: NSObject, ObservableObject {
         metrics.accumulatedWorkDistance = 0
         metrics.currentIntervalWorkTime = 0
         metrics.currentIntervalWorkDistance = 0
+        metrics.intervalStartCalories = 0
         metrics.isInWorkInterval = false
         metrics.completedIntervalCount = 0
         metrics.lastRecordedTimeOffset = -1.0
@@ -1135,13 +1049,17 @@ class PM5ManagerViewModel: NSObject, ObservableObject {
         self.dataRecordingTimer = nil
     }
     
-    private static let inactiveOrRestWorkoutStates: Set<UInt8> = [0, 2, 3, 8, 9, 10, 11, 12, 13]
+    private static let inactiveOrRestWorkoutStates: Set<UInt8> = [0, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13]
     
     private func recordDataPoints() {
         let now = Date()
         for device in connectedDevices {
             guard let metrics = deviceMetrics[device.identifier] else { continue }
             
+            if let lastHRAt = metrics.lastHeartRateAt, now.timeIntervalSince(lastHRAt) > 8.0, metrics.heartRate != 0 {
+                metrics.heartRate = 0
+            }
+
             let isInactiveWorkout = Self.inactiveOrRestWorkoutStates.contains(metrics.workoutState)
             // CSAFE ポーリングは設定完了後に停止するため、実走行状態は 0x0031 の workoutState と経過時間・距離の変化で判定する
             let isMachineStopped = isInactiveWorkout || metrics.machineState == .pause || metrics.machineState == .finish
@@ -1167,12 +1085,14 @@ class PM5ManagerViewModel: NSObject, ObservableObject {
             metrics.lastRecordedTimeOffset = metrics.elapsedTime
             metrics.lastRecordedDistance = metrics.distance
             
+            let validHR: Int? = (metrics.heartRate >= 1 && metrics.heartRate < 255) ? metrics.heartRate : nil
             let point = WorkoutDataPoint(
                 timeOffset: metrics.elapsedTime,
                 pace: metrics.pace500m,
                 spm: metrics.strokeRate,
                 power: metrics.power,
-                distance: metrics.distance
+                distance: metrics.distance,
+                heartRate: validHR
             )
             metrics.workoutDataPoints.append(point)
         }
@@ -1272,7 +1192,8 @@ class PM5ManagerViewModel: NSObject, ObservableObject {
         initializeAllMetrics()
         
         // 2. 各デバイスに対して独立した v4 ワークフローを並列実行
-        Task {
+        activeWorkflowTask?.cancel()
+        activeWorkflowTask = Task {
             await withTaskGroup(of: Void.self) { group in
                 for device in connectedDevices {
                     group.addTask {
@@ -1280,6 +1201,7 @@ class PM5ManagerViewModel: NSObject, ObservableObject {
                     }
                 }
             }
+            guard !Task.isCancelled else { return }
             
             // 全体の完了
             DispatchQueue.main.async {
@@ -1311,7 +1233,8 @@ class PM5ManagerViewModel: NSObject, ObservableObject {
         workoutStartTime = Date()
         initializeAllMetrics()
         
-        Task {
+        activeWorkflowTask?.cancel()
+        activeWorkflowTask = Task {
             await withTaskGroup(of: Void.self) { group in
                 for device in connectedDevices {
                     group.addTask {
@@ -1319,6 +1242,7 @@ class PM5ManagerViewModel: NSObject, ObservableObject {
                     }
                 }
             }
+            guard !Task.isCancelled else { return }
             
             DispatchQueue.main.async {
                 self.isSending = false
@@ -1337,8 +1261,11 @@ class PM5ManagerViewModel: NSObject, ObservableObject {
     /// 特定のデバイスに対して v4 ワークフロー (TERMINATE -> POLL -> CONFIG) を実行
     private func runV4Workflow(for peripheral: CBPeripheral, workout: (distance: Int?, time: Int?, calories: Int?, split: Int?, rest: Int?)) async {
         let deviceID = peripheral.identifier
-        guard let char = controlCharacteristics[deviceID],
-              let metrics = deviceMetrics[deviceID] else { return }
+        guard let metrics = deviceMetrics[deviceID] else { return }
+        guard let char = controlCharacteristics[deviceID] else {
+            handleV4Failure(deviceID: deviceID, phase: "NO_CONTROL_CHAR")
+            return
+        }
         
         // PHASE 1: TERMINATE (Extended Frame)
         guard let terminateFrame = buildTerminateExtendedFrame() else {
@@ -1351,6 +1278,7 @@ class PM5ManagerViewModel: NSObject, ObservableObject {
         logV4(deviceID: deviceID, phase: "TERMINATE", retry: 0, state: "Start", message: "Sending mandatory reset (extended frame)...")
         
         let successTerminate = await executeWithRetry(command: terminateCmd, phase: "TERMINATE")
+        guard !Task.isCancelled else { return }
         if !successTerminate {
             handleV4Failure(deviceID: deviceID, phase: "TERMINATE")
             return
@@ -1367,12 +1295,13 @@ class PM5ManagerViewModel: NSObject, ObservableObject {
         logV4(deviceID: deviceID, phase: "POLLING", retry: 0, state: "Start", message: "Polling Machine Status (v4 State-Aware)...")
         
         let timeoutLimit: TimeInterval = 9.0
+        let hardDeadline = Date().addingTimeInterval(20.0)
         var deadline = Date().addingTimeInterval(timeoutLimit)
         var lastObservedState = metrics.machineState
         var isReady = false
         var communicationActive = true
         
-        while Date() < deadline {
+        while Date() < deadline && Date() < hardDeadline && !Task.isCancelled {
             do {
                 try await commandQueue.writeAsync(command: pollCmd)
                 communicationActive = true
@@ -1498,7 +1427,11 @@ class PM5ManagerViewModel: NSObject, ObservableObject {
         
         var savedRecords: [RowingRecord] = []
         
-        for (_, metrics) in deviceMetrics {
+        // 接続デバイス番号順（#1, #2, ...）で保存し、順次AirDrop共有の順序を安定させる
+        let orderedMetrics: [PM5DeviceMetrics] = sortedConnectedDevices.compactMap { deviceMetrics[$0.identifier] }
+            + deviceMetrics.values.filter { m in !sortedConnectedDevices.contains(where: { $0.identifier == m.id }) }
+
+        for metrics in orderedMetrics {
             if saveZero || metrics.distance > 0 || metrics.elapsedTime > 0 {
                 let recordDate: Date = workoutStartTime ?? Date()
                 let recordDuration: TimeInterval = metrics.elapsedTime
@@ -1532,16 +1465,32 @@ class PM5ManagerViewModel: NSObject, ObservableObject {
                 }
                 let recordPower: Int? = computedWatt > 0 ? computedWatt : nil
                 
-                let recordType: String = workoutDistance != nil ? "distance" : (workoutTime != nil ? "time" : (workoutCalories != nil ? "calories" : "justRow"))
+                let isIntervalSession = workoutRestTime != nil || workoutVariableIntervals != nil
+                let recordType: String = isIntervalSession
+                    ? "interval"
+                    : (workoutDistance != nil ? "distance" : (workoutTime != nil ? "time" : (workoutCalories != nil ? "calories" : "justRow")))
                 let recordNotes: String = "Indoor Workout (Manager Mode) - \(metrics.name)"
-                let recordTags: [String] = ["ManagerMode", "Indoor"]
+                var recordTags: [String] = ["ManagerMode", "Indoor"]
+                if !recordTags.contains(recordType) {
+                    recordTags.append(recordType)
+                }
                 
                 // Serial Number & Custom Name (UUIDキー優先、旧BLE名フォールバック)
                 let customName = deviceCustomNames[metrics.id.uuidString]
                     ?? deviceCustomNames[metrics.name]
                     ?? metrics.name
                 
-                let record = RowingRecord(
+                let validHRs = metrics.workoutDataPoints.compactMap(\.heartRate).filter { (1..<255).contains($0) }
+                let avgHR: Int? = {
+                    if !validHRs.isEmpty {
+                        return Int(round(Double(validHRs.reduce(0, +)) / Double(validHRs.count)))
+                    }
+                    return (1..<255).contains(metrics.heartRate) ? metrics.heartRate : nil
+                }()
+                let maxHR: Int? = validHRs.max() ?? avgHR
+                let recordCalories: Int? = metrics.calories > 0 ? Int(metrics.calories.rounded()) : nil
+
+                var record = RowingRecord(
                     id: UUID(),
                     date: recordDate,
                     duration: recordDuration,
@@ -1558,8 +1507,15 @@ class PM5ManagerViewModel: NSObject, ObservableObject {
                     pm5SerialNumber: metrics.name, // Usually PM5 XXXX
                     pm5CustomName: customName,
                     averageWatt: recordPower,
+                    calories: recordCalories,
+                    averageHeartRate: avgHR,
+                    maxHeartRate: maxHR,
                     dataPoints: metrics.workoutDataPoints
                 )
+                let derivedSplits = WorkoutPayloadBuilder.deriveSplits(from: record)
+                if !derivedSplits.isEmpty {
+                    record.splits = derivedSplits
+                }
                 recordManager.addRecord(record)
                 savedRecords.append(record)
             }
@@ -1637,13 +1593,14 @@ class PM5ManagerViewModel: NSObject, ObservableObject {
         
         // メトリクスの接続状態を更新
         deviceMetrics[peripheral.identifier]?.isConnected = false
+        // 意図的削除・自動再接続のいずれでも保留中Continuationと劣化状態をクリアする
+        commandQueue.removeDevice(for: peripheral.identifier)
         
         // 意図的な削除でなければ自動再接続を試行
         if !ignoredDeviceIDs.contains(peripheral.identifier) {
             centralManager.connect(peripheral, options: nil)
             print("PM5ManagerVM: 自動再接続試行 → \(peripheral.name ?? "Unknown")")
         } else {
-            commandQueue.removeDevice(for: peripheral.identifier)
             print("PM5ManagerVM: 意図的な削除のため自動再接続をスキップ → \(peripheral.name ?? "Unknown")")
         }
     }
@@ -1705,12 +1662,9 @@ class PM5ManagerViewModel: NSObject, ObservableObject {
         
         let deviceID = peripheral.identifier
         
-        // メトリクスオブジェクトがなければ作成
+        // メトリクスオブジェクトがなければ同期作成 (M-9)
         if deviceMetrics[deviceID] == nil {
-            let metrics = PM5DeviceMetrics(id: deviceID, name: peripheral.name ?? "Unknown PM5")
-            DispatchQueue.main.async {
-                self.deviceMetrics[deviceID] = metrics
-            }
+            self.deviceMetrics[deviceID] = PM5DeviceMetrics(id: deviceID, name: peripheral.name ?? "Unknown PM5")
         }
         
         if characteristic.uuid == C2_CHAR_GENERAL_STATUS {
@@ -1769,14 +1723,27 @@ extension PM5ManagerViewModel {
         DispatchQueue.main.async { [weak self] in
             guard let self = self, let metrics = self.deviceMetrics[deviceID] else { return }
             
+            let prevDistance = metrics.distance
+            let prevElapsedTime = metrics.elapsedTime
+            let prevMachineState = metrics.machineState
+
             if let it = intervalTypeByte { metrics.intervalType = it }
             if let rs = rowingStateByte { metrics.rowingState = rs }
             if let ws = workoutStateByte { metrics.workoutState = ws }
             
             let ws = workoutStateByte ?? metrics.workoutState
-            let isWorkState = [1, 4, 5, 6, 7].contains(ws)
-            let isRestState = [3, 8, 9].contains(ws)
+            let isWorkState = [1, 4, 5].contains(ws)
+            let isRestState = [3, 6, 7, 8, 9].contains(ws)
             let isEndState = [10, 11, 12].contains(ws)
+
+            // ワークアウト送信・リセット処理中に旧ワークアウトの通知で数値が再汚染されるのを防ぐ
+            switch metrics.configStatus {
+            case .resetting, .polling, .configuring:
+                return
+            default:
+                break
+            }
+
             let isIntervalMode = self.workoutRestTime != nil
                 || self.workoutVariableIntervals != nil
                 || metrics.intervalType != 255
@@ -1792,6 +1759,9 @@ extension PM5ManagerViewModel {
                         metrics.accumulatedWorkTime += metrics.currentIntervalWorkTime
                         metrics.accumulatedWorkDistance += metrics.currentIntervalWorkDistance
                         metrics.completedIntervalCount += 1
+                        metrics.intervalStartCalories = metrics.calories
+                    } else if !metrics.isInWorkInterval {
+                        metrics.intervalStartCalories = metrics.calories
                     }
                     metrics.isInWorkInterval = true
                     metrics.currentIntervalWorkTime = timeSec
@@ -1799,6 +1769,9 @@ extension PM5ManagerViewModel {
                     metrics.elapsedTime = metrics.accumulatedWorkTime + timeSec
                     metrics.distance = metrics.accumulatedWorkDistance + distMeters
                 } else {
+                    if !metrics.isInWorkInterval {
+                        metrics.intervalStartCalories = metrics.calories
+                    }
                     metrics.isInWorkInterval = true
                     metrics.currentIntervalWorkTime = timeSec
                     metrics.currentIntervalWorkDistance = distMeters
@@ -1807,8 +1780,11 @@ extension PM5ManagerViewModel {
                 }
             } else if isRestState {
                 if metrics.isInWorkInterval {
-                    metrics.accumulatedWorkTime += metrics.currentIntervalWorkTime
-                    metrics.accumulatedWorkDistance += metrics.currentIntervalWorkDistance
+                    let isTransitionToRest = (ws == 8 || ws == 9)
+                    let finalWorkTime = isTransitionToRest ? max(metrics.currentIntervalWorkTime, timeSec) : metrics.currentIntervalWorkTime
+                    let finalWorkDist = isTransitionToRest ? max(metrics.currentIntervalWorkDistance, distMeters) : metrics.currentIntervalWorkDistance
+                    metrics.accumulatedWorkTime += finalWorkTime
+                    metrics.accumulatedWorkDistance += finalWorkDist
                     metrics.currentIntervalWorkTime = 0
                     metrics.currentIntervalWorkDistance = 0
                     metrics.isInWorkInterval = false
@@ -1833,6 +1809,7 @@ extension PM5ManagerViewModel {
                         metrics.accumulatedWorkDistance += finalWorkDist
                         metrics.elapsedTime = metrics.accumulatedWorkTime
                         metrics.distance = metrics.accumulatedWorkDistance
+                        metrics.completedIntervalCount += 1
                     } else {
                         metrics.elapsedTime = max(metrics.elapsedTime, timeSec)
                         metrics.distance = max(metrics.distance, distMeters)
@@ -1840,14 +1817,23 @@ extension PM5ManagerViewModel {
                     metrics.currentIntervalWorkTime = 0
                     metrics.currentIntervalWorkDistance = 0
                     metrics.isInWorkInterval = false
-                    metrics.completedIntervalCount += 1
                     self.appendBoundaryDataPointIfNeeded(metrics: metrics)
                 }
                 metrics.strokeRate = 0
                 metrics.power = 0
             } else {
                 // WaitToBegin(0), CountdownPause(2), Rearm(13) 等
-                if !isIntervalMode && data.count < 9 {
+                if timeSec == 0 && distMeters == 0 {
+                    metrics.elapsedTime = 0
+                    metrics.distance = 0
+                    metrics.currentIntervalWorkTime = 0
+                    metrics.currentIntervalWorkDistance = 0
+                    metrics.accumulatedWorkTime = 0
+                    metrics.accumulatedWorkDistance = 0
+                    metrics.intervalStartCalories = 0
+                    metrics.completedIntervalCount = 0
+                    metrics.isInWorkInterval = false
+                } else if !isIntervalMode {
                     metrics.elapsedTime = timeSec
                     metrics.distance = distMeters
                 }
@@ -1866,7 +1852,10 @@ extension PM5ManagerViewModel {
                 metrics.predictedFinishTime = 0
             }
             
-            self.objectWillChange.send()
+            // ManagerRaceView 等の距離ランキング再評価が必要な変化時のみ親VMに通知する (M-9)
+            if metrics.distance != prevDistance || metrics.elapsedTime != prevElapsedTime || metrics.machineState != prevMachineState {
+                self.objectWillChange.send()
+            }
         }
     }
     
@@ -1875,27 +1864,39 @@ extension PM5ManagerViewModel {
         guard metrics.elapsedTime > metrics.lastRecordedTimeOffset || metrics.distance > metrics.lastRecordedDistance else { return }
         metrics.lastRecordedTimeOffset = metrics.elapsedTime
         metrics.lastRecordedDistance = metrics.distance
+        let validHR: Int? = (metrics.heartRate >= 1 && metrics.heartRate < 255) ? metrics.heartRate : nil
         metrics.workoutDataPoints.append(
             WorkoutDataPoint(
                 timeOffset: metrics.elapsedTime,
                 pace: metrics.pace500m,
                 spm: metrics.strokeRate,
                 power: metrics.power,
-                distance: metrics.distance
+                distance: metrics.distance,
+                heartRate: validHR
             )
         )
     }
     
-    /// Rowing Status (0x32): レート(SPM)をパース（byte 5）, ペースをパース（byte[7-8]）
+    /// Rowing Status (0x32): レート(SPM)をパース（byte 5）, 心拍(byte 6), ペース(byte[7-8])
     private func parseManagerRowingStatus0x32(_ data: Data, for deviceID: UUID) {
         // User formula: ((Byte 8 * 256) + Byte 7) / 100
         guard data.count >= 9 else { return }
         let rate = Int(data[5])
+        let hr = Int(data[6])
         let paceRaw = UInt16(data[7]) | (UInt16(data[8]) << 8)
         let paceSec = Double(paceRaw) / 100.0
         
         DispatchQueue.main.async { [weak self] in
             guard let metrics = self?.deviceMetrics[deviceID] else { return }
+            if (1..<255).contains(hr) {
+                metrics.heartRate = hr
+                metrics.lastHeartRateAt = Date()
+            } else if let lastHR = metrics.lastHeartRateAt, Date().timeIntervalSince(lastHR) > 6.0 {
+                metrics.heartRate = 0
+            } else if metrics.lastHeartRateAt == nil {
+                metrics.heartRate = 0
+            }
+
             let isInactive = Self.inactiveOrRestWorkoutStates.contains(metrics.workoutState)
                 || metrics.machineState == .pause
                 || metrics.machineState == .finish
@@ -1913,7 +1914,6 @@ extension PM5ManagerViewModel {
                 }
                 metrics.pace500m = paceRaw > 0 ? paceSec : 0.0
             }
-            self?.objectWillChange.send()
         }
     }
 
@@ -1923,7 +1923,6 @@ extension PM5ManagerViewModel {
         DispatchQueue.main.async { [weak self] in
             guard let metrics = self?.deviceMetrics[deviceID] else { return }
             metrics.lastStrokeDataBytes = hex
-            self?.objectWillChange.send()
         }
     }
 
@@ -1948,7 +1947,6 @@ extension PM5ManagerViewModel {
                     metrics.lastActiveStrokeAt = Date()
                 }
             }
-            self?.objectWillChange.send()
         }
     }
     
@@ -1964,7 +1962,9 @@ extension PM5ManagerViewModel {
             guard let self = self, let metrics = self.deviceMetrics[deviceID] else { return }
             metrics.averagePower = Int(avgPowerRaw)
             metrics.calories = Double(totalCalRaw)
-            self.objectWillChange.send()
+            if metrics.calories < metrics.intervalStartCalories {
+                metrics.intervalStartCalories = metrics.calories
+            }
         }
     }
     
@@ -2020,20 +2020,12 @@ extension PM5ManagerViewModel {
     /// Heart Rate Measurement (0x2A37) をパースして heartRate を更新
     /// BLE仕様: Flags byte(bit0=0 → 8bit HR, bit0=1 → 16bit HR)
     private func parseHeartRate(_ data: Data, for deviceID: UUID) {
-        guard data.count >= 2 else { return }
-        let flags = data[0]
-        let is16bit = (flags & 0x01) != 0
-        let bpm: Int
-        if is16bit {
-            guard data.count >= 3 else { return }
-            bpm = Int(data[1]) | (Int(data[2]) << 8)
-        } else {
-            bpm = Int(data[1])
-        }
-        guard bpm > 0 && bpm < 300 else { return } // 誘起値フィルタ
+        guard let bpm = HeartRateSensorManager.parseHeartRateMeasurement(data) else { return }
         
         DispatchQueue.main.async { [weak self] in
-            self?.deviceMetrics[deviceID]?.heartRate = bpm
+            guard let metrics = self?.deviceMetrics[deviceID] else { return }
+            metrics.heartRate = bpm
+            metrics.lastHeartRateAt = Date()
         }
     }
 }

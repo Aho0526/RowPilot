@@ -116,7 +116,7 @@ struct SingleDistanceSetupView: View {
     @Environment(\.dismiss) var dismiss
     
     private var isSendDisabled: Bool {
-        guard let d = Int(distance), d >= 100 else { return true }
+        guard let d = Int(distance), d >= 100, d <= 60000 else { return true }
         if let s = Int(splitDistance) {
             let minSplit = max(100, Int(ceil(Double(d) / 50.0)))
             if s < minSplit || s > d {
@@ -148,9 +148,11 @@ struct SingleDistanceSetupView: View {
                         .foregroundColor(.white)
                         .font(.title)
                         .onChange(of: distance) { _, newValue in
-                            if let d = Int(newValue) {
-                                let autoSplit = d / 5
-                                splitDistance = "\(max(autoSplit, 100))"
+                            if let d = Int(newValue), d > 0 {
+                                let clampedD = min(d, 60000)
+                                let minSplit = max(100, Int(ceil(Double(clampedD) / 50.0)))
+                                let autoSplit = min(max(clampedD / 5, minSplit), clampedD)
+                                splitDistance = "\(autoSplit)"
                             }
                         }
                 }
@@ -195,6 +197,14 @@ struct SingleDistanceSetupView: View {
             .padding()
         }
         .navigationTitle("Distance Setup".localized)
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("完了".localized) {
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                }
+            }
+        }
     }
 }
 
@@ -210,11 +220,12 @@ struct SingleTimeSetupView: View {
     
     private var isSendDisabled: Bool {
         let total = totalSeconds
-        if total < 20 { return true }
+        if total < 20 || total > 36000 { return true }
         if !isAutoSplit {
             let split = splitMinutes * 60 + splitSeconds
             let minSplit = max(20, Int(ceil(Double(total) / 50.0)))
-            if split < minSplit || split > total {
+            let maxSplit = min(total, 5400)
+            if split < minSplit || split > maxSplit {
                 return true
             }
         }
@@ -234,7 +245,7 @@ struct SingleTimeSetupView: View {
                     .foregroundColor(Theme.textMain)
                 
                 HStack(spacing: 0) {
-                    TimePickerColumn(value: $hours, range: 0...9, label: "hh")
+                    TimePickerColumn(value: $hours, range: 0...10, label: "hh")
                     Text(":").font(.title).foregroundColor(.white).offset(y: -10)
                     TimePickerColumn(value: $minutes, range: 0...59, label: "mm")
                     Text(":").font(.title).foregroundColor(.white).offset(y: -10)
@@ -245,9 +256,10 @@ struct SingleTimeSetupView: View {
                 .cornerRadius(16)
                 .onChange(of: totalSeconds) { _, newValue in
                     if isAutoSplit {
-                        let minSplit = max(20, Int(ceil(Double(newValue) / 50.0)))
-                        let rawSplit = newValue / 5
-                        let autoSplit = min(max(rawSplit, minSplit), newValue)
+                        let effective = min(max(newValue, 20), 36000)
+                        let minSplit = max(20, Int(ceil(Double(effective) / 50.0)))
+                        let rawSplit = effective / 5
+                        let autoSplit = min(max(rawSplit, minSplit), min(effective, 5400))
                         splitMinutes = autoSplit / 60
                         splitSeconds = autoSplit % 60
                     }
@@ -255,7 +267,7 @@ struct SingleTimeSetupView: View {
                 
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text("Split Time".localized)
+                        Text("Split Time".localized + " (max 90:00)")
                             .foregroundColor(Theme.textSecondary)
                         Spacer()
                         Button(action: { isAutoSplit.toggle() }) {
@@ -270,7 +282,7 @@ struct SingleTimeSetupView: View {
                     }
                     
                     HStack(spacing: 0) {
-                        TimePickerColumn(value: $splitMinutes, range: 0...59, label: "mm")
+                        TimePickerColumn(value: $splitMinutes, range: 0...90, label: "mm")
                             .disabled(isAutoSplit)
                         Text(":").font(.title).foregroundColor(.white).offset(y: -10)
                         TimePickerColumn(value: $splitSeconds, range: 0...59, label: "ss")
@@ -280,14 +292,18 @@ struct SingleTimeSetupView: View {
                     .background(Color.white.opacity(0.05))
                     .cornerRadius(16)
                     .opacity(isAutoSplit ? 0.6 : 1.0)
+                    .onChange(of: splitMinutes) { _, newMin in
+                        if newMin >= 90 { splitSeconds = 0 }
+                    }
                 }
                 
                 Button(action: {
-                    let totalSeconds = (hours * 3600) + (minutes * 60) + seconds
-                    if totalSeconds >= 20 {
-                        let minSplit = max(20, Int(ceil(Double(totalSeconds) / 50.0)))
-                        let split = min(max(splitMinutes * 60 + splitSeconds, minSplit), totalSeconds)
-                        ergManager.setWorkoutTime(seconds: totalSeconds, split: split)
+                    let total = totalSeconds
+                    if total >= 20 && total <= 36000 {
+                        let minSplit = max(20, Int(ceil(Double(total) / 50.0)))
+                        let maxSplit = min(total, 5400)
+                        let split = min(max(splitMinutes * 60 + splitSeconds, minSplit), maxSplit)
+                        ergManager.setWorkoutTime(seconds: total, split: split)
                         dismiss()
                     }
                 }) {
@@ -319,15 +335,25 @@ struct FixedIntervalSetupView: View {
     @State private var intervalType: Int = 0 // 0: Distance, 1: Time, 2: Calories
     @State private var distance: String = ""
     @State private var calories: String = ""
-    @State private var hours: Int = 0
     @State private var minutes: Int = 2
     @State private var seconds: Int = 0
     @State private var restMinutes: Int = 1
     @State private var restSeconds: Int = 0
     @Environment(\.dismiss) var dismiss
     
-    private var totalSeconds: Int { hours * 3600 + minutes * 60 + seconds }
+    private var totalSeconds: Int { minutes * 60 + seconds }
     private var totalRestSeconds: Int { min(restMinutes * 60 + restSeconds, 595) }
+    private var isSendDisabled: Bool {
+        if intervalType == 0 {
+            guard let d = Int(distance) else { return true }
+            return d < 100 || d > 60000
+        } else if intervalType == 1 {
+            return totalSeconds < 20 || totalSeconds > 3599
+        } else {
+            guard let c = Int(calories) else { return true }
+            return c < 5 || c > 999
+        }
+    }
     
     var body: some View {
         ZStack {
@@ -361,15 +387,15 @@ struct FixedIntervalSetupView: View {
                         }
                     } else if intervalType == 1 {
                         VStack(spacing: 8) {
-                            Text("Interval Time".localized)
+                            Text("Interval Time".localized + " (0:20 - 59:59)")
                                 .foregroundColor(Theme.textSecondary)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             HStack(spacing: 0) {
-                                TimePickerColumn(value: $hours, range: 0...9, label: "hh")
-                                Text(":").font(.title).foregroundColor(.white).offset(y: -10)
+                                Spacer()
                                 TimePickerColumn(value: $minutes, range: 0...59, label: "mm")
                                 Text(":").font(.title).foregroundColor(.white).offset(y: -10)
                                 TimePickerColumn(value: $seconds, range: 0...59, label: "ss")
+                                Spacer()
                             }
                             .padding()
                             .background(Color.white.opacity(0.05))
@@ -379,7 +405,7 @@ struct FixedIntervalSetupView: View {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Interval Calories".localized + " (cal)")
                                 .foregroundColor(Theme.textSecondary)
-                            TextField("5 - 65535", text: $calories)
+                            TextField("5 - 999", text: $calories)
                                 .keyboardType(.numberPad)
                                 .textFieldStyle(.plain)
                                 .padding()
@@ -407,17 +433,17 @@ struct FixedIntervalSetupView: View {
                     
                     Button(action: {
                         if intervalType == 0 {
-                            if let d = Int(distance) {
+                            if let d = Int(distance), d >= 100, d <= 60000 {
                                 ergManager.setFixedIntervalDistance(meters: d, rest: totalRestSeconds)
                                 dismiss()
                             }
                         } else if intervalType == 1 {
-                            if totalSeconds >= 20 {
+                            if totalSeconds >= 20 && totalSeconds <= 3599 {
                                 ergManager.setFixedIntervalTime(seconds: totalSeconds, rest: totalRestSeconds)
                                 dismiss()
                             }
                         } else {
-                            if let c = Int(calories) {
+                            if let c = Int(calories), c >= 5, c <= 999 {
                                 ergManager.setFixedIntervalCalories(calories: c, rest: totalRestSeconds)
                                 dismiss()
                             }
@@ -431,7 +457,7 @@ struct FixedIntervalSetupView: View {
                             .background(Theme.primaryGradient)
                             .cornerRadius(12)
                     }
-                    .disabled(intervalType == 0 ? (Int(distance) == nil) : (intervalType == 1 ? (totalSeconds < 20) : (Int(calories) == nil || Int(calories)! < 5)))
+                    .disabled(isSendDisabled)
                     
                     Spacer()
                 }
@@ -439,6 +465,14 @@ struct FixedIntervalSetupView: View {
             }
         }
         .navigationTitle("Interval Setup".localized)
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("完了".localized) {
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                }
+            }
+        }
     }
 }
 
@@ -481,7 +515,7 @@ struct VariableIntervalSetupView: View {
                         editingIndex = nil
                         isShowingEditor = true
                     }) {
-                        Text(intervals.isEmpty ? "Add Interval".localized : "Add Next Interval".localized)
+                        Text(intervals.count >= 50 ? "Max 50 Intervals Reached".localized : (intervals.isEmpty ? "Add Interval".localized : "Add Next Interval".localized))
                             .font(.headline)
                             .foregroundColor(Theme.mainBackground)
                             .frame(maxWidth: .infinity)
@@ -489,6 +523,8 @@ struct VariableIntervalSetupView: View {
                             .background(Color.white)
                             .cornerRadius(30)
                     }
+                    .disabled(intervals.count >= 50)
+                    .opacity(intervals.count >= 50 ? 0.45 : 1.0)
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                     .listRowInsets(EdgeInsets(top: 24, leading: 40, bottom: 24, trailing: 40))
@@ -522,13 +558,15 @@ struct VariableIntervalSetupView: View {
             }
         }
         .sheet(isPresented: $isShowingEditor, onDismiss: { editingIndex = nil }) {
-            let currentEntry = (editingIndex != nil && intervals.indices.contains(editingIndex!)) ? intervals[editingIndex!] : intervals.last
+            let isEditingExisting = editingIndex != nil && intervals.indices.contains(editingIndex!)
+            let currentEntry = isEditingExisting ? intervals[editingIndex!] : intervals.last
             VariableIntervalEditorView(
-                entry: currentEntry
+                entry: currentEntry,
+                isEditing: isEditingExisting
             ) { newEntry in
                 if let index = editingIndex, intervals.indices.contains(index) {
                     intervals[index] = newEntry
-                } else {
+                } else if intervals.count < 50 {
                     intervals.append(newEntry)
                 }
                 editingIndex = nil
@@ -537,7 +575,7 @@ struct VariableIntervalSetupView: View {
     }
     
     private func copyInterval(at index: Int) {
-        guard intervals.indices.contains(index) else { return }
+        guard intervals.count < 50, intervals.indices.contains(index) else { return }
         let entryToCopy = intervals[index]
         intervals.insert(entryToCopy, at: index + 1)
     }
@@ -639,6 +677,14 @@ struct SingleCaloriesSetupView: View {
             .padding()
         }
         .navigationTitle("Calories Setup".localized)
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("完了".localized) {
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                }
+            }
+        }
     }
 }
 

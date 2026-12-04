@@ -484,6 +484,13 @@ struct RiggingEditorView: View {
                 }
                 .foregroundColor(Theme.accent)
             }
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("完了".localized) {
+                    focusedField = nil
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                }
+            }
         }
         .onChange(of: focusedField) { _, newValue in
             // Auto switch boat tab depending on focused field
@@ -600,15 +607,19 @@ struct NumericTextField: View {
         HStack(spacing: 4) {
             Spacer()
             TextField("", text: $textString)
-                .keyboardType(.decimalPad)
+                .keyboardType(.numbersAndPunctuation)
                 .multilineTextAlignment(.trailing)
                 .font(.body)
                 .fontWeight(.bold)
                 .foregroundColor(Theme.textMain)
                 .fixedSize(horizontal: true, vertical: false)
-                .focused($isFocused)
                 .onChange(of: textString) { _, newValue in
-                    let sanitized = newValue.replacingOccurrences(of: ",", with: ".")
+                    let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.isEmpty {
+                        value = 0
+                        return
+                    }
+                    let sanitized = trimmed.replacingOccurrences(of: ",", with: ".")
                     if let parsed = Double(sanitized) {
                         value = parsed
                     }
@@ -679,14 +690,19 @@ struct SideNumericField: View {
             
             HStack(spacing: 4) {
                 TextField("", text: $textString)
-                    .keyboardType(.decimalPad)
+                    .keyboardType(.numbersAndPunctuation)
                     .multilineTextAlignment(.leading)
                     .font(.body)
                     .fontWeight(.bold)
                     .foregroundColor(Theme.textMain)
                     .focused(focusedField, equals: fieldType)
                     .onChange(of: textString) { _, newValue in
-                        let sanitized = newValue.replacingOccurrences(of: ",", with: ".")
+                        let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if trimmed.isEmpty {
+                            value = 0
+                            return
+                        }
+                        let sanitized = trimmed.replacingOccurrences(of: ",", with: ".")
                         if let parsed = Double(sanitized) {
                             value = parsed
                         }

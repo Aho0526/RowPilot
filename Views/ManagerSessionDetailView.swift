@@ -2,14 +2,22 @@ import SwiftUI
 
 struct ManagerSessionDetailView: View {
     let records: [RowingRecord]
-    
+
+    @EnvironmentObject var appViewModel: AppViewModel
     @ObservedObject private var subManager = SubscriptionManager.shared
     @ObservedObject private var teamViewModel = CloudflareTeamViewModel.shared
     @State private var showMaxPlanAlert = false
     @State private var showSubscriptionView = false
     @State private var showingShareHelp = false
+    @State private var showingBulkAssignSheet = false
     @State private var shareFeedbackMessage: String? = nil
     @State private var showShareFeedbackAlert = false
+
+    private var latestRecords: [RowingRecord] {
+        records.map { r in
+            appViewModel.recordManager.records.first(where: { $0.id == r.id }) ?? r
+        }
+    }
 
     private var canProxyUploadToTeam: Bool {
         guard let team = teamViewModel.myTeam, !team.isSuspended else { return false }
@@ -37,7 +45,7 @@ struct ManagerSessionDetailView: View {
                             .font(Theme.headerFont())
                             .foregroundColor(Theme.textMain)
                         
-                        if let firstRecord = records.first {
+                        if let firstRecord = latestRecords.first {
                             Text(firstRecord.formattedDate)
                                 .font(.subheadline)
                                 .foregroundColor(Theme.textSecondary)
@@ -48,6 +56,69 @@ struct ManagerSessionDetailView: View {
                     .background(Theme.cardBackground)
                     .cornerRadius(20)
                     
+                    // Team Bulk Assign Card
+                    if canProxyUploadToTeam && !assignableMembers.isEmpty {
+                        Button {
+                            showingBulkAssignSheet = true
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "person.3.fill")
+                                    .font(.title3)
+                                    .foregroundColor(Theme.accent)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("セッション全体をチームへ一括共有")
+                                        .font(.subheadline.weight(.bold))
+                                        .foregroundColor(Theme.textMain)
+                                    Text("各PM5に選手を割り当て、同じセッションとして比較可能にします")
+                                        .font(.caption)
+                                        .foregroundColor(Theme.textSecondary)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption)
+                                    .foregroundColor(Theme.textSecondary)
+                            }
+                            .padding()
+                            .background(Theme.accent.opacity(0.1))
+                            .cornerRadius(16)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 16)
+                                    .stroke(Theme.accent.opacity(0.35), lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    // Session Batch CSV Export Button
+                    if !latestRecords.isEmpty {
+                        Button {
+                            if subManager.canUseCSVExport {
+                                WorkoutShareManager.shared.presentMultiCSVShareSheet(
+                                    for: latestRecords.sorted { ($0.pm5CustomName ?? "") < ($1.pm5CustomName ?? "") },
+                                    titlePrefix: "ManagerSession"
+                                )
+                            } else {
+                                showMaxPlanAlert = true
+                            }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: subManager.canUseCSVExport ? "tablecells.badge.ellipsis" : "lock.fill")
+                                    .foregroundColor(subManager.canUseCSVExport ? .green : .orange)
+                                Text("セッション全体を一括CSVエクスポート".localized)
+                                    .font(.subheadline.weight(.bold))
+                                    .foregroundColor(Theme.textMain)
+                                Spacer()
+                                Image(systemName: "square.and.arrow.up")
+                                    .font(.caption)
+                                    .foregroundColor(Theme.textSecondary)
+                            }
+                            .padding()
+                            .background(Theme.cardBackground)
+                            .cornerRadius(16)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
                     // Device Records List
                     VStack(alignment: .leading, spacing: 12) {
                         Text("Connected Devices".localized)
@@ -55,10 +126,10 @@ struct ManagerSessionDetailView: View {
                             .foregroundColor(Theme.textMain)
                             .padding(.horizontal, 4)
                         
-                        ForEach(records.sorted { ($0.pm5CustomName ?? "") < ($1.pm5CustomName ?? "") }) { record in
+                        ForEach(latestRecords.sorted { ($0.pm5CustomName ?? "") < ($1.pm5CustomName ?? "") }) { record in
                             ManagerDeviceCardView(
                                 record: record,
-                                currentPlan: subManager.currentPlan,
+                                currentPlan: subManager.canUseCSVExport ? .max : subManager.currentPlan,
                                 teamMembers: canProxyUploadToTeam ? assignableMembers : [],
                                 onCSVExportLocked: { showMaxPlanAlert = true },
                                 onShowShareHelp: { showingShareHelp = true },
@@ -90,6 +161,19 @@ struct ManagerSessionDetailView: View {
         }
         .sheet(isPresented: $showingShareHelp) {
             ShareHelpView()
+        }
+        .sheet(isPresented: $showingBulkAssignSheet) {
+            ManagerSessionBulkAssignSheet(
+                records: latestRecords.sorted { ($0.pm5CustomName ?? "") < ($1.pm5CustomName ?? "") },
+                members: assignableMembers
+            ) { result in
+                if result.failed == 0 {
+                    shareFeedbackMessage = "\(result.succeeded)件の記録を同一セッションとしてチームへ共有しました。"
+                } else {
+                    shareFeedbackMessage = "成功 \(result.succeeded)件 / 失敗 \(result.failed)件" + (result.failureMessage.map { "\n\($0)" } ?? "")
+                }
+                showShareFeedbackAlert = true
+            }
         }
         .alert("チーム共有", isPresented: $showShareFeedbackAlert) {
             Button("OK", role: .cancel) {}
@@ -266,5 +350,146 @@ struct DetailMetricRow: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct ManagerSessionBulkAssignSheet: View {
+    let records: [RowingRecord]
+    let members: [CloudflareUser]
+    let onCompleted: (TeamBatchUploadResult) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var athleteByRecordID: [UUID: String] = [:]
+    @State private var isUploading = false
+    @State private var didInit = false
+
+    private var assignedCount: Int {
+        athleteByRecordID.values.filter { !$0.isEmpty }.count
+    }
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Theme.background.ignoresSafeArea()
+                ScrollView {
+                    VStack(spacing: 14) {
+                        ForEach(records) { rec in
+                            let pmName = rec.pm5CustomName ?? rec.pm5SerialNumber ?? "PM5"
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(pmName)
+                                        .font(.subheadline.weight(.bold))
+                                        .foregroundColor(Theme.textMain)
+                                    Text("\(Int(rec.distance.rounded()))m ・ \(rec.formattedDuration) ・ \(rec.formattedPace)")
+                                        .font(.caption)
+                                        .foregroundColor(Theme.textSecondary)
+                                }
+                                Spacer()
+                                Picker("選手", selection: Binding(
+                                    get: { athleteByRecordID[rec.id] ?? "" },
+                                    set: { athleteByRecordID[rec.id] = $0 }
+                                )) {
+                                    Text("未割当").tag("")
+                                    ForEach(members) { m in
+                                        Text(m.display_name).tag(m.id)
+                                    }
+                                }
+                                .tint(Theme.accent)
+                            }
+                            .padding()
+                            .background(Theme.cardBackground)
+                            .cornerRadius(14)
+                        }
+
+                        let selectedIds = athleteByRecordID.values.filter { !$0.isEmpty }
+                        let hasDuplicateAthlete = Set(selectedIds).count != selectedIds.count
+                        if hasDuplicateAthlete {
+                            HStack(spacing: 8) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundColor(.orange)
+                                Text("同じ選手が複数のPM5に割り当てられています。意図した割り当てか確認してください。")
+                                    .font(.caption)
+                                    .foregroundColor(.orange)
+                            }
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.orange.opacity(0.14))
+                            .cornerRadius(10)
+                        }
+
+                        Button {
+                            isUploading = true
+                            Task {
+                                let res = await TeamRecordUploader.shared.uploadManagerSessionRecords(
+                                    records: records,
+                                    athleteByRecordID: athleteByRecordID
+                                )
+                                await MainActor.run {
+                                    isUploading = false
+                                    dismiss()
+                                    onCompleted(res)
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                if isUploading {
+                                    ProgressView().tint(.white)
+                                } else {
+                                    Image(systemName: "icloud.and.arrow.up.fill")
+                                }
+                                Text(isUploading ? "アップロード中..." : "割り当てた \(assignedCount) 件を一括共有")
+                                    .fontWeight(.bold)
+                            }
+                            .foregroundColor(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding()
+                            .background(assignedCount > 0 ? AnyShapeStyle(Theme.primaryGradient) : AnyShapeStyle(Color.gray.opacity(0.3)))
+                            .cornerRadius(14)
+                        }
+                        .disabled(isUploading || assignedCount == 0)
+                        .padding(.top, 8)
+                    }
+                    .padding()
+                }
+            }
+            .navigationTitle("セッション一括チーム共有")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("キャンセル") { dismiss() }
+                        .foregroundColor(Theme.accent)
+                        .disabled(isUploading)
+                }
+            }
+            .onAppear {
+                guard !didInit else { return }
+                didInit = true
+                var usedMemberIds: Set<String> = []
+                // 1パス目: 完全一致を優先して重複割当を防ぐ
+                for rec in records {
+                    let custom = (rec.pm5CustomName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    guard !custom.isEmpty else { continue }
+                    if let exact = members.first(where: {
+                        !usedMemberIds.contains($0.id) &&
+                        $0.display_name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == custom
+                    }) {
+                        athleteByRecordID[rec.id] = exact.id
+                        usedMemberIds.insert(exact.id)
+                    }
+                }
+                // 2パス目: 未割当のPM5に対して部分一致（すでに割当済みの選手は除外）
+                for rec in records where athleteByRecordID[rec.id] == nil {
+                    let custom = (rec.pm5CustomName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    guard !custom.isEmpty else { continue }
+                    if let partial = members.first(where: {
+                        let mn = $0.display_name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        return !usedMemberIds.contains($0.id) && mn.count >= 2 && custom.contains(mn)
+                    }) {
+                        athleteByRecordID[rec.id] = partial.id
+                        usedMemberIds.insert(partial.id)
+                    }
+                }
+            }
+        }
     }
 }

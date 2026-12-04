@@ -10,6 +10,7 @@ struct TeamInviteCodeInputView: View {
     @State private var showingResult = false
     @State private var resultMessage = ""
     @State private var resultSuccess = false
+    @State private var isSubmitting = false
     @State private var inviteCode: String = ""
     @FocusState private var isCodeFocused: Bool
 
@@ -116,9 +117,11 @@ struct TeamInviteCodeInputView: View {
                         // 申請ボタン
                         Button(action: submitRequest) {
                             HStack(spacing: 10) {
-                                if viewModel.isLoading {
+                                if isSubmitting || viewModel.isLoading {
                                     ProgressView()
                                         .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                                    Text("送信中...".localized)
+                                        .fontWeight(.bold)
                                 } else {
                                     Image(systemName: "paperplane.fill")
                                     Text("チーム参加を申請する".localized)
@@ -128,15 +131,15 @@ struct TeamInviteCodeInputView: View {
                             .frame(maxWidth: .infinity)
                             .padding()
                             .background(
-                                isFormValid
+                                (isFormValid && !isSubmitting)
                                     ? teamGradient
                                     : LinearGradient(colors: [Color.gray.opacity(0.3)], startPoint: .leading, endPoint: .trailing)
                             )
                             .foregroundColor(.white)
                             .cornerRadius(14)
-                            .shadow(color: isFormValid ? teamColor.opacity(0.4) : .clear, radius: 8)
+                            .shadow(color: (isFormValid && !isSubmitting) ? teamColor.opacity(0.4) : .clear, radius: 8)
                         }
-                        .disabled(!isFormValid || false /*ckTeam.isLoading || ckTeam.isTeamMember*/)
+                        .disabled(!isFormValid || isSubmitting || viewModel.isLoading)
                         .padding(.horizontal)
 
                         // 参加の流れ説明
@@ -250,6 +253,7 @@ struct TeamInviteCodeInputView: View {
     }
 
     private func submitRequest() {
+        guard !isSubmitting else { return }
         guard !subManager.myUserRecordId.isEmpty else {
             resultSuccess = false
             resultMessage = "ユーザーIDが取得できません。iCloudにサインインしてから再度お試しください。"
@@ -257,7 +261,13 @@ struct TeamInviteCodeInputView: View {
             return
         }
         
+        isSubmitting = true
         Task {
+            defer {
+                Task { @MainActor in
+                    isSubmitting = false
+                }
+            }
             let displayName = settingsManager.settings.sharingName.trimmingCharacters(in: .whitespacesAndNewlines)
             if !displayName.isEmpty {
                 let userRegistered = await viewModel.createUser(

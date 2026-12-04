@@ -6,10 +6,15 @@ import CoreBluetooth
 /// 1位からのリアルタイム差分と進行度バーでレース状況を可視化
 struct ManagerRaceView: View {
     @ObservedObject var viewModel: PM5ManagerViewModel
+    @Environment(\.dismiss) private var dismiss
     @Binding var showRepeatAlert: Bool
+    @Binding var showSaveAlert: Bool
+    @Binding var showBackAlert: Bool
     @Binding var showModeSettings: Bool
     @Binding var showEditSheet: Bool
     @Binding var showZoomSettings: Bool
+    var isLocked: Bool = false
+    var onLockedTap: (() -> Void)? = nil
     
     // MARK: - Zoom State
     @AppStorage("raceZoomEnabled") private var zoomEnabled: Bool = false
@@ -31,7 +36,15 @@ struct ManagerRaceView: View {
             return (device, m)
         }
         
-        let distanceSorted = devices.sorted { $0.1.distance > $1.1.distance }
+        let targetDist = Double(viewModel.workoutDistance ?? 0)
+        let distanceSorted = devices.sorted { lhs, rhs in
+            let d1 = targetDist > 0 ? min(lhs.1.distance, targetDist) : lhs.1.distance
+            let d2 = targetDist > 0 ? min(rhs.1.distance, targetDist) : rhs.1.distance
+            if abs(d1 - d2) > 0.05 {
+                return d1 > d2
+            }
+            return lhs.1.elapsedTime < rhs.1.elapsedTime
+        }
         let distanceRankByID = Dictionary(
             uniqueKeysWithValues: distanceSorted.enumerated().map { ($1.0.identifier, $0 + 1) }
         )
@@ -76,21 +89,28 @@ struct ManagerRaceView: View {
         let pace = pacemakerPaceSeconds
         guard pace > 0 else { return 0 }
         let distancePerSecond = 500.0 / pace
-        return elapsed * distancePerSecond
+        return max(elapsed * distancePerSecond, 0)
     }
     
     private var pacemakerPaceSeconds: Double {
         let cleanStr = paceString.trimmingCharacters(in: .whitespacesAndNewlines)
         let parts = cleanStr.split(separator: ":")
+        let raw: Double
         if parts.count == 2,
            let min = Double(parts[0]),
            let sec = Double(parts[1]) {
-            return min * 60.0 + sec
+            raw = min * 60.0 + sec
         } else if parts.count == 1, let sec = Double(parts[0]) {
-            return sec
+            raw = sec
         } else {
-            return 120.0
+            raw = 120.0
         }
+        guard raw.isFinite else { return 120.0 }
+        return max(raw, 30.0)
+    }
+
+    private var leaderMetrics: PM5DeviceMetrics? {
+        rankedDevices.first(where: { $0.rank == 1 })?.metrics
     }
     
     private var leaderDistance: Double {
@@ -127,12 +147,12 @@ struct ManagerRaceView: View {
     }
     
     var body: some View {
-        TimelineView(.animation) { timeline in
+        TimelineView(.animation(paused: !pacemakerEnabled)) { timeline in
             GeometryReader { geo in
                 let totalHeight = geo.size.height
                 let unit = totalHeight / 67.0
                 
-                let currentPacemakerDistance = getSmoothPacemakerDistance(at: timeline.date)
+                let currentPacemakerDistance = pacemakerEnabled ? getSmoothPacemakerDistance(at: timeline.date) : 0
                 
                 ZStack {
                 // 背景
@@ -141,17 +161,37 @@ struct ManagerRaceView: View {
                 VStack(spacing: 0) {
                     // MARK: - Header (0 to 10/67)
                     HStack(spacing: 0) {
-                        // 左: レースズーム概要（有効時のみ）
-                        HStack(spacing: 4) {
+                        // 左: 終了ボタン（ロック中は非表示） + レースズーム概要（有効時のみ）
+                        HStack(spacing: 10) {
+                            if !isLocked {
+                                Button(action: {
+                                    if viewModel.isSaved {
+                                        viewModel.resetAllDevices()
+                                        dismiss()
+                                    } else {
+                                        showBackAlert = true
+                                    }
+                                }) {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "chevron.left")
+                                        Text("Back".localized)
+                                    }
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundColor(Theme.accent)
+                                }
+                            }
+
                             if zoomEnabled {
-                                Image(systemName: "scope")
-                                    .font(.system(size: 10, weight: .bold))
-                                Text("\(Int(zoomDistanceBehind))m / \(zoomMaxBoats)艇")
-                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                HStack(spacing: 4) {
+                                    Image(systemName: "scope")
+                                        .font(.system(size: 10, weight: .bold))
+                                    Text("\(Int(zoomDistanceBehind))m / \(zoomMaxBoats)艇")
+                                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                }
+                                .foregroundColor(Color(hex: "4FC3F7"))
                             }
                         }
-                        .foregroundColor(Color(hex: "4FC3F7"))
-                        .frame(width: 120, alignment: .leading)
+                        .frame(minWidth: 140, alignment: .leading)
                         .padding(.leading, 12)
                         
                         Spacer()
@@ -165,6 +205,13 @@ struct ManagerRaceView: View {
                         
                         // 右: アクションボタン
                         HStack(spacing: 16) {
+                            Button(action: { showSaveAlert = true }) {
+                                Image(systemName: viewModel.isSaved ? "checkmark.circle.fill" : "square.and.arrow.down")
+                                    .font(.system(size: 17))
+                                    .foregroundColor(viewModel.isSaved ? .green : .mint)
+                            }
+                            .disabled(viewModel.isSaved)
+
                             Button(action: { showPaceSettings = true }) {
                                 Image(systemName: "timer")
                                     .font(.system(size: 18))
@@ -183,10 +230,16 @@ struct ManagerRaceView: View {
                                 ZoomSettingsView()
                             }
                             
-                            Button(action: { showRepeatAlert = true }) {
+                            Button(action: {
+                                if isLocked {
+                                    onLockedTap?()
+                                } else {
+                                    showRepeatAlert = true
+                                }
+                            }) {
                                 Image(systemName: "arrow.counterclockwise")
                                     .font(.system(size: 18))
-                                    .foregroundColor(.white.opacity(0.6))
+                                    .foregroundColor(.white.opacity(isLocked ? 0.25 : 0.6))
                             }
                             
                             Button(action: { showModeSettings = true }) {
@@ -229,6 +282,8 @@ struct ManagerRaceView: View {
                                         deviceNumber: viewModel.deviceNumbers[entry.peripheral.identifier] ?? 0,
                                         metrics: entry.metrics,
                                         leaderDistance: leaderDistance,
+                                        leaderElapsedTime: leaderMetrics?.elapsedTime ?? 0,
+                                        leaderPace500m: leaderMetrics?.pace500m ?? 0,
                                         targetDistance: targetDistance,
                                         trackWidth: geo.size.width,
                                         isDisconnected: viewModel.disconnectedDeviceIDs.contains(entry.peripheral.identifier),
@@ -237,7 +292,8 @@ struct ManagerRaceView: View {
                                         visibleRangeEnd: visibleDistanceRange.end,
                                         laneLockEnabled: laneLockEnabled,
                                         pacemakerEnabled: pacemakerEnabled,
-                                        pacemakerDistance: currentPacemakerDistance
+                                        pacemakerDistance: currentPacemakerDistance,
+                                        onRetry: { viewModel.retryWorkflow(for: entry.peripheral.identifier) }
                                     )
                                     .zIndex(Double(visibleDevices.count - index))
                                     
@@ -250,6 +306,14 @@ struct ManagerRaceView: View {
                             }
                         }
                         .animation(.easeInOut(duration: 0.8), value: visibleDevices.map { $0.peripheral.identifier })
+                    }
+                }
+                .onAppear {
+                    if raceStartTime == nil {
+                        let maxObservedTime = viewModel.deviceMetrics.values.map { $0.elapsedTime }.max() ?? 0
+                        if maxObservedTime > 0 {
+                            raceStartTime = Date().addingTimeInterval(-maxObservedTime)
+                        }
                     }
                 }
                 .onChange(of: viewModel.deviceMetrics.values.map { $0.elapsedTime }.max() ?? 0) { oldValue, newValue in
@@ -275,7 +339,7 @@ struct ManagerRaceView: View {
     private func raceScaleHeader(width: CGFloat) -> some View {
         let nameColumnWidth: CGFloat = 120
         let rightInfoWidth: CGFloat = 100
-        let trackWidth = width - nameColumnWidth - rightInfoWidth - 16
+        let trackWidth = max(width - nameColumnWidth - rightInfoWidth - 16, 60)
         
         let safeTargetDist = max(targetDistance, 1.0)
         let range = visibleDistanceRange
@@ -353,6 +417,8 @@ struct RaceRowView: View {
     let deviceNumber: Int
     let metrics: PM5DeviceMetrics
     let leaderDistance: Double
+    var leaderElapsedTime: Double = 0
+    var leaderPace500m: Double = 0
     let targetDistance: Double
     let trackWidth: CGFloat
     let isDisconnected: Bool
@@ -362,6 +428,7 @@ struct RaceRowView: View {
     var laneLockEnabled: Bool = false
     var pacemakerEnabled: Bool = false
     var pacemakerDistance: Double = 0
+    var onRetry: (() -> Void)? = nil
     
     private let nameColumnWidth: CGFloat = 120
     private let rightInfoWidth: CGFloat = 100
@@ -410,7 +477,7 @@ struct RaceRowView: View {
     }
     
     var body: some View {
-        let barTrackWidth = trackWidth - nameColumnWidth - rightInfoWidth - 16
+        let barTrackWidth = max(trackWidth - nameColumnWidth - rightInfoWidth - 16, 60)
         
         HStack(spacing: 0) {
             // MARK: - Left: Rank + Name
@@ -468,12 +535,16 @@ struct RaceRowView: View {
                     let rowHeight: CGFloat = 28
                     
                     ZStack(alignment: .leading) {
-                        // ゴールタイム
+                        // ゴールタイム + 1位とのタイム差
                         if progress >= 1.0 {
-                            Text(formatFinishTime(seconds: metrics.elapsedTime))
+                            let finishDelta = (rank > 1 && leaderElapsedTime > 0 && metrics.elapsedTime >= leaderElapsedTime)
+                                ? String(format: " +%.1fs", metrics.elapsedTime - leaderElapsedTime)
+                                : ""
+                            Text("\(formatFinishTime(seconds: metrics.elapsedTime))\(finishDelta)")
                                 .font(.system(size: 11, weight: .bold, design: .monospaced))
                                 .foregroundColor(.white)
-                                .offset(x: max(boatX - 56, 0), y: (rowHeight - 14) / 2)
+                                .lineLimit(1)
+                                .offset(x: max(boatX - (finishDelta.isEmpty ? 56 : 104), 0), y: (rowHeight - 14) / 2)
                         }
                         
                         // ボート
@@ -483,12 +554,27 @@ struct RaceRowView: View {
                             .shadow(color: boatColor.opacity(0.4), radius: 2, x: 0, y: 0)
                             .offset(x: boatX, y: (rowHeight - 12) / 2)
                         
-                        // 差分
+                        // 差分（タイム差 + 距離差、ゴール直前は左側に逃がしてSPM列との重なりを防止）
                         if rank > 1 && gapToLeader > 0 && progress < 1.0 {
-                            Text(zoomEnabled ? String(format: "%.1fm", gapToLeader) : "\(Int(gapToLeader))m")
+                            let distText = zoomEnabled ? String(format: "%.1fm", gapToLeader) : "\(Int(gapToLeader))m"
+                            let effectivePace = (metrics.pace500m > 0 && metrics.pace500m < 600)
+                                ? metrics.pace500m
+                                : ((leaderPace500m > 0 && leaderPace500m < 600) ? leaderPace500m : 0)
+                            let gapLabel: String = {
+                                if effectivePace > 0 {
+                                    let timeGap = gapToLeader * (effectivePace / 500.0)
+                                    return String(format: "+%.1fs (%@)", timeGap, distText)
+                                }
+                                return distText
+                            }()
+                            let labelWidth: CGFloat = effectivePace > 0 ? 88 : 42
+                            let fitsOnRight = (boatX + 22 + 8 + labelWidth) <= barTrackWidth
+                            let labelX = fitsOnRight ? (boatX + 22 + 6) : max(boatX - labelWidth - 6, 0)
+                            Text(gapLabel)
                                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                .foregroundColor(Color.white.opacity(0.7))
-                                .offset(x: boatX + 22 + 8, y: (rowHeight - 12) / 2)
+                                .foregroundColor(Color.white.opacity(0.75))
+                                .lineLimit(1)
+                                .offset(x: labelX, y: (rowHeight - 12) / 2)
                         }
                     }
                     .animation(.easeInOut(duration: 0.5), value: displayProgress)
@@ -525,6 +611,17 @@ struct RaceRowView: View {
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundColor(.orange)
                                 .lineLimit(1)
+                            if let onRetry = onRetry {
+                                Button(action: onRetry) {
+                                    Text("Retry".localized)
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.orange)
+                                        .cornerRadius(4)
+                                }
+                            }
                         case .error(let msg):
                             Image(systemName: "xmark.octagon.fill")
                                 .font(.system(size: 10))
@@ -533,6 +630,17 @@ struct RaceRowView: View {
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundColor(.red)
                                 .lineLimit(1)
+                            if let onRetry = onRetry {
+                                Button(action: onRetry) {
+                                    Text("Retry".localized)
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.red)
+                                        .cornerRadius(4)
+                                }
+                            }
                         case .ready:
                             EmptyView()
                         }
@@ -584,11 +692,13 @@ struct RaceRowView: View {
     }
     
     private func formatFinishTime(seconds: Double) -> String {
-        let totalSeconds = Int(seconds)
+        guard seconds.isFinite && seconds >= 0 else { return "0:00.0" }
+        let totalTenths = Int((seconds * 10.0).rounded())
+        let totalSeconds = totalTenths / 10
         let m = totalSeconds / 60
         let s = totalSeconds % 60
-        let ms = Int((seconds - Double(totalSeconds)) * 10)
-        return String(format: "%d:%02d.%d", m, s, ms)
+        let tenths = totalTenths % 10
+        return String(format: "%d:%02d.%d", m, s, tenths)
     }
 }
 

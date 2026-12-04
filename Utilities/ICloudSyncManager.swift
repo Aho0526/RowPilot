@@ -57,26 +57,16 @@ class ICloudSyncManager: ObservableObject {
                 return
             }
 
-            let fileURL = containerURL.appendingPathComponent("\(record.id.uuidString).\(self.fileExtension)")
-            let sharedData = SharedWorkoutData(record: record)
+            let resolvedRecord = WorkoutShareManager.shared.resolvedRecordForExport(record)
+            let fileURL = containerURL.appendingPathComponent("\(resolvedRecord.id.uuidString).\(self.fileExtension)")
+            let sharedData = SharedWorkoutData(record: resolvedRecord)
 
             guard let jsonData = try? JSONEncoder().encode(sharedData) else {
                 DispatchQueue.main.async { self.syncError = "エンコード失敗" }
                 return
             }
 
-            let coordinator = NSFileCoordinator()
-            var coordError: NSError?
-            var writeError: Error?
-            coordinator.coordinate(writingItemAt: fileURL, options: .forReplacing, error: &coordError) { url in
-                do {
-                    try jsonData.write(to: url, options: .atomic)
-                } catch {
-                    writeError = error
-                }
-            }
-            
-            if let err = coordError ?? writeError {
+            if let err = self.coordinatedWrite(jsonData: jsonData, to: fileURL) {
                 DispatchQueue.main.async { self.syncError = "アップロード失敗: \(err.localizedDescription)" }
             } else {
                 DispatchQueue.main.async {
@@ -223,8 +213,7 @@ class ICloudSyncManager: ObservableObject {
             DispatchQueue.main.async {
                 var importedCount = 0
                 for sharedData in decodedItems {
-                    let result = WorkoutShareManager.shared.importToRecordManager(sharedData, recordManager: recordManager)
-                    if result == .success {
+                    if recordManager.restoreFromICloud(sharedData) {
                         importedCount += 1
                     }
                 }
@@ -238,15 +227,40 @@ class ICloudSyncManager: ObservableObject {
     /// ローカルの全記録をiCloudへアップロード（一括同期）
     func syncAll(records: [RowingRecord]) {
         guard UserSettings.load().iCloudSyncEnabled else { return }
-        DispatchQueue.main.async { self.isSyncing = true }
+        DispatchQueue.main.async {
+            self.isSyncing = true
+            self.syncError = nil
+        }
 
         DispatchQueue.global(qos: .background).async { [weak self] in
+            guard let self = self else { return }
+            let containerURL: URL?
+            if let cached = self.cachedContainerURL {
+                containerURL = cached
+            } else {
+                let resolved = FileManager.default.url(forUbiquityContainerIdentifier: nil)?
+                    .appendingPathComponent("Documents", isDirectory: true)
+                DispatchQueue.main.async {
+                    self.cachedContainerURL = resolved
+                    self.isAvailable = (resolved != nil && FileManager.default.ubiquityIdentityToken != nil)
+                }
+                containerURL = resolved
+            }
+
+            guard containerURL != nil else {
+                DispatchQueue.main.async {
+                    self.isSyncing = false
+                    self.syncError = "iCloud Driveが利用できません。Apple IDのサインインとiCloud Drive設定を確認してください。"
+                }
+                return
+            }
+
             for record in records {
-                self?.uploadSync(record: record)
+                self.uploadSync(record: record, containerURLOverride: containerURL)
             }
             DispatchQueue.main.async {
-                self?.isSyncing = false
-                self?.lastSyncDate = Date()
+                self.isSyncing = false
+                self.lastSyncDate = Date()
                 print("ICloudSyncManager: Synced \(records.count) records")
             }
         }
@@ -255,14 +269,29 @@ class ICloudSyncManager: ObservableObject {
     // MARK: - Private
 
     /// 同期版アップロード（バックグラウンドスレッドから呼ぶ用）
-    private func uploadSync(record: RowingRecord) {
-        guard let containerURL = iCloudContainerURL else { return }
+    private func uploadSync(record: RowingRecord, containerURLOverride: URL? = nil) {
+        guard let containerURL = containerURLOverride ?? iCloudContainerURL else { return }
 
-        let fileURL = containerURL.appendingPathComponent("\(record.id.uuidString).\(fileExtension)")
-        let sharedData = SharedWorkoutData(record: record)
+        let resolvedRecord = WorkoutShareManager.shared.resolvedRecordForExport(record)
+        let fileURL = containerURL.appendingPathComponent("\(resolvedRecord.id.uuidString).\(fileExtension)")
+        let sharedData = SharedWorkoutData(record: resolvedRecord)
         guard let jsonData = try? JSONEncoder().encode(sharedData) else { return }
 
         try? FileManager.default.createDirectory(at: containerURL, withIntermediateDirectories: true)
-        try? jsonData.write(to: fileURL, options: .atomic)
+        _ = coordinatedWrite(jsonData: jsonData, to: fileURL)
+    }
+
+    private func coordinatedWrite(jsonData: Data, to fileURL: URL) -> Error? {
+        let coordinator = NSFileCoordinator()
+        var coordError: NSError?
+        var writeError: Error?
+        coordinator.coordinate(writingItemAt: fileURL, options: .forReplacing, error: &coordError) { url in
+            do {
+                try jsonData.write(to: url, options: .atomic)
+            } catch {
+                writeError = error
+            }
+        }
+        return coordError ?? writeError
     }
 }

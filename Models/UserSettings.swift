@@ -12,11 +12,21 @@ struct UserSettings: Codable {
     var preferredColorScheme: ColorSchemePreference
     var showGPSAccuracy: Bool
     var showBatteryStatus: Bool
+    private var _showPortraitBatteryStatus: Bool?
+    var showPortraitBatteryStatus: Bool {
+        get { _showPortraitBatteryStatus ?? false }
+        set { _showPortraitBatteryStatus = newValue }
+    }
     
     // 計測設定
     var autoStartOnMotion: Bool
     var minSPMThreshold: Int // SPM計測の最小閾値
     var gpsAccuracy: GPSAccuracyLevel
+    private var _accelerationThreshold: Double?
+    var accelerationThreshold: Double {
+        get { min(max(_accelerationThreshold ?? 0.10, 0.03), 0.30) }
+        set { _accelerationThreshold = min(max(newValue, 0.03), 0.30) }
+    }
     
     // データ同期
     var iCloudSyncEnabled: Bool
@@ -56,13 +66,29 @@ struct UserSettings: Codable {
     
     // 共有時の名前設定
     var sharingName: String
-    
+
+    // 選手体重設定 (kg)
+    private var _bodyWeightKg: Double?
+    var bodyWeightKg: Double? {
+        get {
+            guard let w = _bodyWeightKg, w.isFinite, (20.0...250.0).contains(w) else { return nil }
+            return w
+        }
+        set {
+            if let v = newValue, v.isFinite, (20.0...250.0).contains(v) {
+                _bodyWeightKg = (v * 10.0).rounded() / 10.0
+            } else {
+                _bodyWeightKg = nil
+            }
+        }
+    }
+
     // 目標設定
     var monthlyTargetDistance: Double // メートル単位
-    
+
     // チーム設定
     var autoUploadToTeam: Bool
-    
+
     init(
         soundEnabled: Bool = false,
         voiceFeedbackEnabled: Bool = false,
@@ -70,9 +96,11 @@ struct UserSettings: Codable {
         preferredColorScheme: ColorSchemePreference = .system,
         showGPSAccuracy: Bool = true,
         showBatteryStatus: Bool = true,
+        showPortraitBatteryStatus: Bool = false,
         autoStartOnMotion: Bool = false,
         minSPMThreshold: Int = 10,
         gpsAccuracy: GPSAccuracyLevel = .best,
+        accelerationThreshold: Double = 0.10,
         iCloudSyncEnabled: Bool = true,
         distanceUnit: DistanceUnit = .meters,
         speedUnit: SpeedUnit = .kilometersPerHour,
@@ -89,6 +117,7 @@ struct UserSettings: Codable {
         importBehavior: ImportBehavior = .askEachTime,
         monthlyTargetDistance: Double = 50000.0,
         sharingName: String = "",
+        bodyWeightKg: Double? = nil,
         autoUploadToTeam: Bool = true
     ) {
         self.soundEnabled = soundEnabled
@@ -97,9 +126,11 @@ struct UserSettings: Codable {
         self.preferredColorScheme = preferredColorScheme
         self.showGPSAccuracy = showGPSAccuracy
         self.showBatteryStatus = showBatteryStatus
+        self._showPortraitBatteryStatus = showPortraitBatteryStatus
         self.autoStartOnMotion = autoStartOnMotion
         self.minSPMThreshold = minSPMThreshold
         self.gpsAccuracy = gpsAccuracy
+        self._accelerationThreshold = accelerationThreshold
         self.iCloudSyncEnabled = iCloudSyncEnabled
         self.distanceUnit = distanceUnit
         self.speedUnit = speedUnit
@@ -116,6 +147,7 @@ struct UserSettings: Codable {
         self.importBehavior = importBehavior
         self.monthlyTargetDistance = monthlyTargetDistance
         self.sharingName = sharingName
+        self._bodyWeightKg = bodyWeightKg
         self.autoUploadToTeam = autoUploadToTeam
     }
 }

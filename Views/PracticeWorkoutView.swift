@@ -22,6 +22,7 @@ struct PracticeWorkoutView: View {
 
     @State private var showSaveAlert = false
     @State private var showRepeatAlert = false
+    @State private var showDisconnectAlert = false
     @State private var showingActionMenu = false
 
     @State private var activeTab: Int = 1
@@ -177,7 +178,10 @@ struct PracticeWorkoutView: View {
                                         showingActionMenu = false
                                     }
                                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.38) {
-                                        if raceElapsedTime <= 10.0 {
+                                        let hasWorked = ergManager.elapsedTime > 10.0
+                                            || ergManager.distance > 20.0
+                                            || (ergManager.currentMachineState == .finished && (ergManager.elapsedTime > 0 || ergManager.distance > 0))
+                                        if !hasWorked {
                                             ergManager.resetWorkout()
                                             ergManager.showingWorkoutExecution = false
                                             dismiss()
@@ -225,14 +229,19 @@ struct PracticeWorkoutView: View {
         .navigationBarHidden(true)
         .onAppear {
             setOrientation(.landscape)
+            UIApplication.shared.isIdleTimerDisabled = SettingsManager.shared.settings.preventScreenDimming
             splits = [WorkoutSplit(number: 1, time: 0, distance: 0, averagePace: 0, spm: 0, heartRate: "-")]
         }
         .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
             setOrientation(.portrait)
             stopRaceTimer()
         }
+        .onChange(of: SettingsManager.shared.settings.preventScreenDimming) { _, newValue in
+            UIApplication.shared.isIdleTimerDisabled = newValue
+        }
         .onChange(of: ergManager.distance) { oldValue, newValue in
-            let targetDist = ergManager.targetDistance ?? (ghostTracker?.record.distance ?? 0)
+            let explicitTargetDist = ergManager.targetDistance ?? 0
             if newValue == 0 {
                 splits = [WorkoutSplit(number: 1, time: 0, distance: 0, averagePace: 0, spm: 0, heartRate: "-")]
                 raceElapsedTime = 0
@@ -241,12 +250,12 @@ struct PracticeWorkoutView: View {
                 stopRaceTimer()
             } else {
                 updateSplits()
-                if targetDist > 0, newValue >= targetDist {
+                if explicitTargetDist > 0, newValue >= explicitTargetDist {
                     if myFinishTime == nil {
-                        myFinishTime = raceElapsedTime
+                        myFinishTime = ergManager.elapsedTime
                         if let tracker = ghostTracker {
                             let ghostStatus = tracker.getStatus(at: raceElapsedTime)
-                            if ghostStatus.distance < targetDist {
+                            if ghostStatus.distance < explicitTargetDist && raceElapsedTime < tracker.record.duration {
                                 startRaceTimer()
                             } else {
                                 ghostFinishTime = tracker.record.duration
@@ -256,10 +265,13 @@ struct PracticeWorkoutView: View {
                 }
             }
         }
+        .onChange(of: ergManager.completedIntervalCount) { _, _ in
+            updateSplits()
+        }
         .onChange(of: ergManager.elapsedTime) { oldValue, newValue in
-            let targetDist = ergManager.targetDistance ?? (ghostTracker?.record.distance ?? 0)
-            if targetDist > 0 {
-                if ergManager.distance < targetDist {
+            let explicitTargetDist = ergManager.targetDistance ?? 0
+            if explicitTargetDist > 0 {
+                if ergManager.distance < explicitTargetDist {
                     raceElapsedTime = newValue
                 }
             } else {
@@ -272,6 +284,27 @@ struct PracticeWorkoutView: View {
         }
         .onChange(of: ergManager.isWorkoutFinished) { _, finished in
             // ワークアウト終了直後の自動保存アラートは廃止（退出時に選択させる）
+        }
+        .onChange(of: ergManager.connectionState) { _, newState in
+            if newState == .disconnected && ergManager.showingWorkoutExecution && (ergManager.elapsedTime > 10.0 || ergManager.distance > 20.0) {
+                showDisconnectAlert = true
+            }
+        }
+        .alert("PM5との接続が切断されました".localized, isPresented: $showDisconnectAlert) {
+            Button("Save".localized) {
+                saveCurrentRecord()
+                ergManager.resetWorkout()
+                ergManager.showingWorkoutExecution = false
+                dismiss()
+            }
+            Button("Don't Save".localized, role: .destructive) {
+                ergManager.resetWorkout()
+                ergManager.showingWorkoutExecution = false
+                dismiss()
+            }
+            Button("Cancel".localized, role: .cancel) {}
+        } message: {
+            Text("PM5との接続が切れました。ここまでの記録を保存できます。".localized)
         }
         .alert("Save Workout".localized, isPresented: $showSaveAlert) {
             Button("Save".localized) {
@@ -406,17 +439,19 @@ struct PracticeWorkoutView: View {
                 // Rows
                 ScrollView {
                     VStack(spacing: 2) {
-                        // Empty placeholder row
-                        HStack(spacing: 0) {
-                            RPTableCell(text: "-", width: col1)
-                            RPTableCell(text: "-", width: col2)
-                            RPTableCell(text: "-", width: col3)
-                            RPTableCell(text: "-", width: col4)
-                            RPTableCell(text: "-", width: col5)
-                            RPTableCell(text: "-", width: col6)
+                        if splits.isEmpty {
+                            // Empty placeholder row
+                            HStack(spacing: 0) {
+                                RPTableCell(text: "-", width: col1)
+                                RPTableCell(text: "-", width: col2)
+                                RPTableCell(text: "-", width: col3)
+                                RPTableCell(text: "-", width: col4)
+                                RPTableCell(text: "-", width: col5)
+                                RPTableCell(text: "-", width: col6)
+                            }
+                            .padding(.vertical, 10)
+                            .foregroundColor(.white.opacity(0.2))
                         }
-                        .padding(.vertical, 10)
-                        .foregroundColor(.white.opacity(0.2))
 
                         ForEach(splits) { split in
                             let isCurrent = split.number == splits.count
@@ -469,8 +504,8 @@ struct PracticeWorkoutView: View {
             VStack(spacing: 10) {
                 Spacer().frame(height: 36)
                 RPMetricCard(
-                    label: ergManager.targetDistance != nil ? "残り m" : "m",
-                    value: formatDistance(ergManager.distance),
+                    label: effectiveTargetDistance != nil ? "残り m" : "m",
+                    value: formatDistance(activeIntervalDistance),
                     accentColor: Theme.secondaryAccent
                 )
                 RPMetricCard(
@@ -618,8 +653,8 @@ struct PracticeWorkoutView: View {
             VStack(spacing: 10) {
                 Spacer().frame(height: 36)
                 RPMetricCard(
-                    label: ergManager.targetDistance != nil ? "残り m" : "m",
-                    value: formatDistance(ergManager.distance),
+                    label: effectiveTargetDistance != nil ? "残り m" : "m",
+                    value: formatDistance(activeIntervalDistance),
                     accentColor: Theme.secondaryAccent
                 )
                 RPMetricCard(
@@ -666,22 +701,24 @@ struct PracticeWorkoutView: View {
         let totalCal: Double = ergManager.totalCalories > 0 ? ergManager.totalCalories : ((calPerHour / 3600.0) * ergManager.elapsedTime)
         let averageWattsValue: Int = ergManager.averagePower > 0 ? Int(ergManager.averagePower) : (ergManager.power > 0 ? Int(Double(ergManager.power) * 0.95) : 0)
         let speed = ergManager.pace500m > 0 ? (500.0 / ergManager.pace500m) : 0.0
+        let activeDist = activeIntervalDistance
+        let activeTime = activeIntervalTime
         let projectedDist: Double = {
-            if let targetDist = ergManager.targetDistance {
+            if let targetDist = effectiveTargetDistance {
                 return targetDist
             } else if ergManager.projectedWorkDistance > 0 {
                 return ergManager.projectedWorkDistance
-            } else if let targetTime = ergManager.targetTime {
-                return speed > 0 ? (ergManager.distance + speed * max(targetTime - ergManager.elapsedTime, 0)) : ergManager.distance
+            } else if let targetTime = effectiveTargetTime {
+                return speed > 0 ? (ergManager.distance + speed * max(targetTime - activeTime, 0)) : ergManager.distance
             }
             return speed > 0 ? (ergManager.distance + speed * max(1800.0 - ergManager.elapsedTime, 0)) : ergManager.distance
         }()
         let projectedElapsedTime: Double = {
-            if let targetDist = ergManager.targetDistance, targetDist > 0 {
+            if let targetDist = effectiveTargetDistance, targetDist > 0 {
                 if ergManager.projectedWorkTime > 0 {
                     return ergManager.projectedWorkTime
                 } else {
-                    return speed > 0 ? (ergManager.elapsedTime + (max(targetDist - ergManager.distance, 0) / speed)) : ergManager.elapsedTime
+                    return speed > 0 ? (activeTime + (max(targetDist - activeDist, 0) / speed)) : activeTime
                 }
             }
             return 0.0
@@ -690,7 +727,7 @@ struct PracticeWorkoutView: View {
         return HStack(spacing: 8) {
             VStack(spacing: 6) {
                 Spacer().frame(height: 36)
-                RPMetricCardCompact(label: ergManager.targetDistance != nil ? "残り m" : "m", value: formatDistance(ergManager.distance), accentColor: Theme.secondaryAccent)
+                RPMetricCardCompact(label: effectiveTargetDistance != nil ? "残り m" : "m", value: formatDistance(activeDist), accentColor: Theme.secondaryAccent)
                 RPMetricCardCompact(label: "s/m", value: "\(ergManager.strokeRate)", accentColor: .orange)
                 RPMetricCardCompact(label: "watts", value: "\(ergManager.power)", accentColor: Color(hex: "FFB300"))
                 RPMetricCardCompact(label: "平均 watts", value: "\(averageWattsValue)", accentColor: Color(hex: "FFB300").opacity(0.6))
@@ -717,12 +754,12 @@ struct PracticeWorkoutView: View {
                 Spacer().frame(height: 36)
                 RPMetricCardCompact(label: "cal", value: String(format: "%.0f", totalCal), accentColor: .green)
                 RPMetricCardCompact(label: "cal/hr", value: String(format: "%.0f", calPerHour), accentColor: .green.opacity(0.7))
-                if ergManager.targetDistance != nil {
+                if effectiveTargetDistance != nil {
                     RPMetricCardCompact(label: "予想終了タイム", value: formatDurationNoMs(projectedElapsedTime), accentColor: .cyan)
                 } else {
                     RPMetricCardCompact(label: "推定終了 m", value: String(format: "%.0f", projectedDist), accentColor: .cyan)
                 }
-                RPMetricCardCompact(label: "❤️", value: ergManager.heartRate > 0 ? "\(ergManager.heartRate)" : "---", accentColor: .red)
+                RPMetricCardCompact(label: "HR (bpm)", value: ergManager.heartRate > 0 ? "\(ergManager.heartRate)" : "---", accentColor: .red)
                 RPMetricCardCompact(label: "ドラッグ", value: "\(ergManager.dragFactor)", accentColor: .purple)
             }
             .frame(maxWidth: .infinity)
@@ -732,8 +769,34 @@ struct PracticeWorkoutView: View {
     }
 
     // MARK: - Helper Methods
+    private var currentVariableSegment: VariableIntervalEntry? {
+        guard let intervals = ergManager.targetVariableIntervals, !intervals.isEmpty else { return nil }
+        let idx = min(ergManager.completedIntervalCount, intervals.count - 1)
+        return intervals[idx]
+    }
+
+    private var effectiveTargetDistance: Double? {
+        ergManager.targetDistance ?? currentVariableSegment?.distanceMeters.map { Double($0) }
+    }
+
+    private var effectiveTargetTime: Double? {
+        ergManager.targetTime ?? currentVariableSegment?.timeSeconds.map { Double($0) }
+    }
+
+    private var effectiveTargetCalories: Double? {
+        ergManager.targetCalories ?? currentVariableSegment?.calories.map { Double($0) }
+    }
+
+    private var activeIntervalDistance: Double {
+        ergManager.isIntervalWorkout ? ergManager.currentIntervalWorkDistance : ergManager.distance
+    }
+
+    private var activeIntervalTime: Double {
+        ergManager.isIntervalWorkout ? ergManager.currentIntervalWorkTime : ergManager.elapsedTime
+    }
+
     private func formatDistance(_ dist: Double) -> String {
-        if let targetDist = ergManager.targetDistance {
+        if let targetDist = effectiveTargetDistance {
             return String(format: "%.0f", max(targetDist - dist, 0))
         }
         return String(format: "%.0f", dist)
@@ -757,10 +820,21 @@ struct PracticeWorkoutView: View {
         let currentInterval: Int
         let isIntervalMode = ergManager.isIntervalWorkout
         if isIntervalMode {
-            let activeIdx = ergManager.currentMachineState == .finished
-                ? max(ergManager.completedIntervalCount - 1, 0)
-                : ergManager.completedIntervalCount
+            let isWorking = ergManager.isInWorkInterval
+                && ergManager.currentMachineState != .finished
+                && ergManager.currentMachineState != .pause
+            let activeIdx = isWorking
+                ? ergManager.completedIntervalCount
+                : max(ergManager.completedIntervalCount - 1, 0)
             currentInterval = activeIdx
+        } else if let targetCals = ergManager.targetCalories, targetCals > 0, let splitCals = ergManager.targetSplitCalories, splitCals > 0 {
+            let rawInterval = Int(ergManager.totalCalories / Double(splitCals))
+            let maxIntervals = max(Int(ceil(targetCals / Double(splitCals))), 1)
+            if ergManager.currentMachineState == .finished {
+                currentInterval = max(splits.count - 1, min(rawInterval, maxIntervals - 1))
+            } else {
+                currentInterval = min(rawInterval, maxIntervals - 1)
+            }
         } else {
             let isDistance = ergManager.targetDistance != nil
             let splitSize = isDistance
@@ -786,7 +860,11 @@ struct PracticeWorkoutView: View {
                 }
             }
             // ゴール到達時に余分な空スプリット行を追加しない (M-6)
-            currentInterval = min(rawInterval, maxIntervals - 1)
+            if ergManager.currentMachineState == .finished {
+                currentInterval = min(max(splits.count - 1, 0), maxIntervals - 1)
+            } else {
+                currentInterval = min(rawInterval, maxIntervals - 1)
+            }
         }
 
         while splits.count <= currentInterval {
@@ -795,7 +873,7 @@ struct PracticeWorkoutView: View {
                 let prevTotalTime = splits.prefix(prevIdx).reduce(0.0) { $0 + $1.time }
                 let prevTotalDist = splits.prefix(prevIdx).reduce(0.0) { $0 + $1.distance }
 
-                if isIntervalMode {
+                if isIntervalMode || (ergManager.targetCalories != nil && ergManager.targetSplitCalories != nil) {
                     splits[prevIdx].time = max(time - prevTotalTime, 0)
                     splits[prevIdx].distance = max(dist - prevTotalDist, 0)
                 } else {
@@ -822,8 +900,12 @@ struct PracticeWorkoutView: View {
                 let pDist = splits[prevIdx].distance
                 let pTime = splits[prevIdx].time
                 splits[prevIdx].averagePace = (pDist > 0 && pTime > 0) ? (500.0 / (pDist / pTime)) : 0
-                splits[prevIdx].spm = ergManager.strokeRate
-                splits[prevIdx].heartRate = ergManager.heartRate > 0 ? "\(ergManager.heartRate)" : "-"
+                if ergManager.strokeRate > 0 {
+                    splits[prevIdx].spm = ergManager.strokeRate
+                }
+                if ergManager.heartRate > 0 {
+                    splits[prevIdx].heartRate = "\(ergManager.heartRate)"
+                }
             }
 
             splits.append(WorkoutSplit(
@@ -847,13 +929,19 @@ struct PracticeWorkoutView: View {
             splits[curIdx].time = curTime
             splits[curIdx].distance = curDist
             splits[curIdx].averagePace = (curDist > 0 && curTime > 0) ? (500.0 / (curDist / curTime)) : 0
-            splits[curIdx].spm = ergManager.strokeRate
-            splits[curIdx].heartRate = ergManager.heartRate > 0 ? "\(ergManager.heartRate)" : "-"
+            if ergManager.strokeRate > 0 {
+                splits[curIdx].spm = ergManager.strokeRate
+            }
+            if ergManager.heartRate > 0 {
+                splits[curIdx].heartRate = "\(ergManager.heartRate)"
+            }
         }
     }
 
     private func saveCurrentRecord() {
-        let workoutType = ergManager.targetDistance != nil ? "distance" : (ergManager.targetTime != nil ? "time" : (ergManager.targetCalories != nil ? "calories" : "justRow"))
+        let workoutType = ergManager.isIntervalWorkout
+            ? "interval"
+            : (ergManager.targetDistance != nil ? "distance" : (ergManager.targetTime != nil ? "time" : (ergManager.targetCalories != nil ? "calories" : "justRow")))
         
         let validSPMs = ergManager.workoutDataPoints.map(\.spm).filter { $0 > 0 }
         let avgSPM: Int = !validSPMs.isEmpty
@@ -879,10 +967,40 @@ struct PracticeWorkoutView: View {
         } else {
             avgWatt = ergManager.power
         }
+
+        let validHRs = ergManager.workoutDataPoints.compactMap(\.heartRate).filter { $0 > 0 }
+        let avgHR: Int? = !validHRs.isEmpty
+            ? Int(round(Double(validHRs.reduce(0, +)) / Double(validHRs.count)))
+            : (ergManager.heartRate > 0 ? ergManager.heartRate : nil)
+        let maxHR: Int? = validHRs.max() ?? (ergManager.heartRate > 0 ? ergManager.heartRate : nil)
+        let recordCalories: Int? = ergManager.totalCalories > 0 ? Int(ergManager.totalCalories.rounded()) : nil
+
+        var tags = ["PracticeMode", "Indoor"]
+        if ergManager.isIntervalWorkout {
+            tags.append("interval")
+        } else if !tags.contains(workoutType) {
+            tags.append(workoutType)
+        }
         
+        let splitItems: [TeamWorkoutSplitItem] = splits.compactMap { s in
+            guard s.distance > 0 || s.time > 0 else { return nil }
+            let hrVal = Int(s.heartRate.trimmingCharacters(in: .whitespaces))
+            return TeamWorkoutSplitItem(
+                index: s.number,
+                label: ergManager.isIntervalWorkout ? "Interval \(s.number)" : "Split \(s.number)",
+                distanceM: (s.distance * 10).rounded() / 10,
+                durationSec: (s.time * 10).rounded() / 10,
+                paceSec: (s.averagePace * 10).rounded() / 10,
+                spm: s.spm > 0 ? s.spm : nil,
+                watt: nil,
+                heartRate: (hrVal ?? 0) > 0 ? hrVal : nil,
+                isRest: false
+            )
+        }
+
         let avgSpeed = ergManager.elapsedTime > 0 ? (ergManager.distance / ergManager.elapsedTime) * 3.6 : 0.0
         let powerStr = avgWatt > 0 ? "\(avgWatt)W" : "N/A"
-        let record = RowingRecord(
+        var record = RowingRecord(
             date: Date(),
             duration: ergManager.elapsedTime,
             distance: ergManager.distance,
@@ -890,10 +1008,21 @@ struct PracticeWorkoutView: View {
             averageSpeed: avgSpeed,
             averagePace: avgPace,
             notes: "Indoor Workout (Practice Mode) | Type: \(workoutType) | Power: \(powerStr)",
-            tags: ["PracticeMode", "Indoor"],
+            tags: tags,
             averageWatt: avgWatt > 0 ? avgWatt : nil,
-            dataPoints: ergManager.workoutDataPoints
+            calories: recordCalories,
+            averageHeartRate: avgHR,
+            maxHeartRate: maxHR,
+            dataPoints: ergManager.workoutDataPoints,
+            splits: splitItems.isEmpty ? nil : splitItems,
+            weightKg: SettingsManager.shared.settings.bodyWeightKg
         )
+        if record.splits == nil {
+            let derived = WorkoutPayloadBuilder.deriveSplits(from: record)
+            if !derived.isEmpty {
+                record.splits = derived
+            }
+        }
         appViewModel.recordManager.addRecord(record)
     }
 
@@ -965,20 +1094,46 @@ struct RPWorkoutSidebar: View {
     var sidebarWidth: CGFloat = 130
     var hideAveragePace: Bool = false
 
+    private var activeIntervalDistance: Double {
+        ergManager.isIntervalWorkout ? ergManager.currentIntervalWorkDistance : ergManager.distance
+    }
+
+    private var activeIntervalTime: Double {
+        ergManager.isIntervalWorkout ? ergManager.currentIntervalWorkTime : ergManager.elapsedTime
+    }
+
+    private var currentVariableSegment: VariableIntervalEntry? {
+        guard let intervals = ergManager.targetVariableIntervals, !intervals.isEmpty else { return nil }
+        let idx = min(ergManager.completedIntervalCount, intervals.count - 1)
+        return intervals[idx]
+    }
+
+    private var effectiveTargetDistance: Double? {
+        ergManager.targetDistance ?? currentVariableSegment?.distanceMeters.map { Double($0) }
+    }
+
+    private var effectiveTargetTime: Double? {
+        ergManager.targetTime ?? currentVariableSegment?.timeSeconds.map { Double($0) }
+    }
+
+    private var effectiveTargetCalories: Double? {
+        ergManager.targetCalories ?? currentVariableSegment?.calories.map { Double($0) }
+    }
+
     // 進捗計算
     private var progress: Double {
-        if let targetDist = ergManager.targetDistance, targetDist > 0 {
-            return min(ergManager.distance / targetDist, 1.0)
-        } else if let targetTime = ergManager.targetTime, targetTime > 0 {
-            return min(ergManager.elapsedTime / targetTime, 1.0)
-        } else if let targetCals = ergManager.targetCalories, targetCals > 0 {
+        if let targetDist = effectiveTargetDistance, targetDist > 0 {
+            return min(activeIntervalDistance / targetDist, 1.0)
+        } else if let targetTime = effectiveTargetTime, targetTime > 0 {
+            return min(activeIntervalTime / targetTime, 1.0)
+        } else if let targetCals = effectiveTargetCalories, targetCals > 0 {
             return min(ergManager.totalCalories / targetCals, 1.0)
         }
         return 0
     }
 
     private var hasTarget: Bool {
-        ergManager.targetDistance != nil || ergManager.targetTime != nil || ergManager.targetCalories != nil
+        effectiveTargetDistance != nil || effectiveTargetTime != nil || effectiveTargetCalories != nil
     }
 
     var body: some View {
@@ -1014,14 +1169,26 @@ struct RPWorkoutSidebar: View {
 
             // Metric boxes
             if !hideAveragePace {
-                SidebarMetricBoxRP(value: formatDistance(ergManager.distance), unit: ergManager.targetDistance != nil ? "残り m" : "m", accentColor: Theme.secondaryAccent)
+                SidebarMetricBoxRP(value: formatDistance(activeIntervalDistance), unit: effectiveTargetDistance != nil ? "残り m" : "m", accentColor: Theme.secondaryAccent)
                 SidebarMetricBoxRP(value: formatPace(ergManager.pace500m), unit: "/500 m", accentColor: Theme.accent)
                 SidebarMetricBoxRP(value: formatPace(averagePace), unit: "平均/500m", accentColor: Theme.accent.opacity(0.6))
                 SidebarMetricBoxRP(value: "\(ergManager.strokeRate)", unit: "s/m", accentColor: .orange)
             } else {
-                SidebarMetricBoxRP(value: formatDistance(ergManager.distance), unit: ergManager.targetDistance != nil ? "残り m" : "m", accentColor: Theme.secondaryAccent, isLarge: true)
+                SidebarMetricBoxRP(value: formatDistance(activeIntervalDistance), unit: effectiveTargetDistance != nil ? "残り m" : "m", accentColor: Theme.secondaryAccent, isLarge: true)
                 SidebarMetricBoxRP(value: formatPace(ergManager.pace500m), unit: "/500 m", accentColor: Theme.accent, isLarge: true)
                 SidebarMetricBoxRP(value: "\(ergManager.strokeRate)", unit: "s/m", accentColor: .orange, isLarge: true)
+            }
+
+            if ergManager.heartRate > 0 {
+                HStack(spacing: 4) {
+                    Image(systemName: "heart.fill")
+                        .font(.system(size: 10))
+                        .foregroundColor(.pink)
+                    Text("\(ergManager.heartRate) bpm")
+                        .font(.system(size: 12, weight: .bold, design: .monospaced))
+                        .foregroundColor(.pink)
+                }
+                .padding(.top, 2)
             }
 
             Spacer()
@@ -1032,7 +1199,7 @@ struct RPWorkoutSidebar: View {
     }
 
     private func formatDistance(_ dist: Double) -> String {
-        if let targetDist = ergManager.targetDistance {
+        if let targetDist = effectiveTargetDistance {
             return String(format: "%.0f", max(targetDist - dist, 0))
         }
         return String(format: "%.0f", dist)
@@ -2041,6 +2208,9 @@ extension PracticeWorkoutView {
                     if ghostStatus.distance >= targetDist {
                         self.ghostFinishTime = self.raceElapsedTime
                         self.stopRaceTimer()
+                    } else if self.raceElapsedTime >= tracker.record.duration {
+                        self.ghostFinishTime = tracker.record.duration
+                        self.stopRaceTimer()
                     }
                 }
             }
@@ -2079,7 +2249,7 @@ extension PracticeWorkoutView {
 
     // Grouping structure for list
     private var groupedIndoorRecords: [GroupedRecordItem] {
-        let records = appViewModel.recordManager.allRecords(filter: .indoor)
+        let records = appViewModel.recordManager.allRecords(filter: .indoor).filter { $0.distance > 0 && $0.duration > 0 }
         var result: [GroupedRecordItem] = []
         
         var sessions: [UUID: [RowingRecord]] = [:]

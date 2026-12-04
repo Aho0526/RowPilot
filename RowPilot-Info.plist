@@ -17,8 +17,19 @@
 			</array>
 		</dict>
 	</array>
-	<key>NFC Scan Usage Description</key>
-	<string>PM5モニターに近づけて接続するためにNFCを使用します。</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>aho-project.RowPilot</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>rowpilot</string>
+			</array>
+		</dict>
+	</array>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>location</string>

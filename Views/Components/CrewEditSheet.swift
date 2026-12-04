@@ -8,9 +8,12 @@ struct CrewEditSheet: View {
     let onDelete: () -> Void
     
     @Environment(\.dismiss) var dismiss
+    @ObservedObject private var teamViewModel = CloudflareTeamViewModel.shared
+    @ObservedObject private var subManager = SubscriptionManager.shared
     
     @State private var selectedBoatType: BoatType
     @State private var memberNames: [String]
+    @State private var memberIds: [String?]
     @State private var showDeleteConfirmation = false
     @State private var showingSubscription = false
     
@@ -23,6 +26,14 @@ struct CrewEditSheet: View {
         let defaultType: BoatType = (SubscriptionManager.shared.currentPlan.hasMultiSeatCrew || existingCrewInfo != nil) ? (existingCrewInfo?.boatType ?? .eight) : .singleSculls
         _selectedBoatType = State(initialValue: defaultType)
         _memberNames = State(initialValue: existingCrewInfo?.members ?? Array(repeating: "", count: defaultType.totalSeats))
+        var initialIds = existingCrewInfo?.memberIds ?? Array(repeating: nil, count: defaultType.totalSeats)
+        while initialIds.count < defaultType.totalSeats { initialIds.append(nil) }
+        _memberIds = State(initialValue: Array(initialIds.prefix(defaultType.totalSeats)))
+    }
+
+    private var activeTeamMembers: [CloudflareUser] {
+        guard let team = teamViewModel.myTeam, !team.isSuspended else { return [] }
+        return teamViewModel.members.filter { $0.role.lowercased() != "pending" }
     }
     
     var body: some View {
@@ -61,16 +72,21 @@ struct CrewEditSheet: View {
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("Save".localized) {
-                        if selectedBoatType.isMultiSeat && !SubscriptionManager.shared.currentPlan.hasMultiSeatCrew {
+                        if selectedBoatType.isMultiSeat && !subManager.currentPlan.hasMultiSeatCrew {
                             showingSubscription = true
                             return
                         }
-                        let crewInfo = CrewInfo(boatType: selectedBoatType, members: memberNames)
+                        let crewInfo = CrewInfo(boatType: selectedBoatType, members: memberNames, memberIds: memberIds)
                         onSave(crewInfo)
                         dismiss()
                     }
                     .foregroundColor(Theme.accent)
                     .fontWeight(.bold)
+                }
+            }
+            .task {
+                if let team = teamViewModel.myTeam, teamViewModel.members.isEmpty {
+                    await teamViewModel.fetchMembers(teamID: team.id)
                 }
             }
             .confirmationDialog("クルー情報を削除しますか？", isPresented: $showDeleteConfirmation, titleVisibility: .visible) {
@@ -111,7 +127,7 @@ struct CrewEditSheet: View {
     
     private func boatTypeButton(_ boatType: BoatType) -> some View {
         let isSelected = selectedBoatType == boatType
-        let isLocked = boatType.isMultiSeat && !SubscriptionManager.shared.currentPlan.hasMultiSeatCrew
+        let isLocked = boatType.isMultiSeat && !subManager.currentPlan.hasMultiSeatCrew
         
         return Button(action: {
             if isLocked {
@@ -178,7 +194,7 @@ struct CrewEditSheet: View {
                 .foregroundColor(Theme.textMain)
             
             BoatDiagramView(
-                crewInfo: CrewInfo(boatType: selectedBoatType, members: memberNames)
+                crewInfo: CrewInfo(boatType: selectedBoatType, members: memberNames, memberIds: memberIds)
             )
         }
         .padding()
@@ -218,24 +234,61 @@ struct CrewEditSheet: View {
                     }
                     
                     VStack(alignment: .leading, spacing: 2) {
-                        if isCox {
-                            Text("コックス".localized)
-                                .font(.caption)
-                                .foregroundColor(.orange)
-                        } else {
-                            Text(seatDescription(index: index, labels: labels))
-                                .font(.caption)
-                                .foregroundColor(Theme.textSecondary)
+                        HStack(spacing: 6) {
+                            if isCox {
+                                Text("コックス".localized)
+                                    .font(.caption)
+                                    .foregroundColor(.orange)
+                            } else {
+                                Text(seatDescription(index: index, labels: labels))
+                                    .font(.caption)
+                                    .foregroundColor(Theme.textSecondary)
+                            }
+                            if index < memberIds.count, let linkedId = memberIds[index], !linkedId.isEmpty {
+                                Label("連携済", systemImage: "link.circle.fill")
+                                    .font(.caption2)
+                                    .foregroundColor(.green)
+                            }
                         }
-                        
-                        TextField("名前を入力", text: memberNameBinding(at: index))
-                            .textFieldStyle(.plain)
-                            .font(.body)
-                            .foregroundColor(Theme.textMain)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(Theme.background.opacity(0.5))
-                            .cornerRadius(10)
+
+                        HStack(spacing: 8) {
+                            TextField("名前を入力", text: memberNameBinding(at: index))
+                                .textFieldStyle(.plain)
+                                .font(.body)
+                                .foregroundColor(Theme.textMain)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(Theme.background.opacity(0.5))
+                                .cornerRadius(10)
+
+                            if !activeTeamMembers.isEmpty {
+                                Menu {
+                                    ForEach(activeTeamMembers) { member in
+                                        Button(member.display_name) {
+                                            if index < memberNames.count {
+                                                memberNames[index] = member.display_name
+                                            }
+                                            if index < memberIds.count {
+                                                memberIds[index] = member.id
+                                            }
+                                        }
+                                    }
+                                    if index < memberIds.count, memberIds[index] != nil {
+                                        Divider()
+                                        Button("連携を解除", role: .destructive) {
+                                            memberIds[index] = nil
+                                        }
+                                    }
+                                } label: {
+                                    Image(systemName: (index < memberIds.count && memberIds[index] != nil) ? "person.crop.circle.badge.checkmark" : "person.crop.circle.badge.plus")
+                                        .font(.title3)
+                                        .foregroundColor(Theme.accent)
+                                        .padding(6)
+                                        .background(Theme.accent.opacity(0.12))
+                                        .cornerRadius(8)
+                                }
+                            }
+                        }
                     }
                 }
                 
@@ -281,16 +334,27 @@ struct CrewEditSheet: View {
             set: { newValue in
                 guard index < memberNames.count else { return }
                 memberNames[index] = newValue
+                if index < memberIds.count, let linkedId = memberIds[index] {
+                    let matchedMemberName = activeTeamMembers.first(where: { $0.id == linkedId })?.display_name
+                    if matchedMemberName != newValue {
+                        memberIds[index] = nil
+                    }
+                }
             }
         )
     }
-    
+
     private func adjustMemberNames(for boatType: BoatType) {
         let targetCount = boatType.totalSeats
         if memberNames.count < targetCount {
             memberNames.append(contentsOf: Array(repeating: "", count: targetCount - memberNames.count))
         } else if memberNames.count > targetCount {
             memberNames = Array(memberNames.prefix(targetCount))
+        }
+        if memberIds.count < targetCount {
+            memberIds.append(contentsOf: Array(repeating: nil, count: targetCount - memberIds.count))
+        } else if memberIds.count > targetCount {
+            memberIds = Array(memberIds.prefix(targetCount))
         }
     }
     

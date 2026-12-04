@@ -4,6 +4,18 @@ import SwiftUI
 /// 検出済みPM5の追加・接続済みPM5の削除・ワークアウト設定への遷移を提供
 struct PM5ManagerView: View {
     @EnvironmentObject var viewModel: PM5ManagerViewModel
+    @EnvironmentObject var appViewModel: AppViewModel
+    @ObservedObject private var subManager = SubscriptionManager.shared
+
+    private var hasActiveSession: Bool {
+        guard !viewModel.connectedDevices.isEmpty else { return false }
+        let hasConfiguredWorkout = viewModel.workoutDistance != nil
+            || viewModel.workoutTime != nil
+            || viewModel.workoutCalories != nil
+            || (viewModel.workoutVariableIntervals?.isEmpty == false)
+        let hasMetricsProgress = viewModel.deviceMetrics.values.contains { $0.elapsedTime > 0 || $0.distance > 0 }
+        return hasConfiguredWorkout || hasMetricsProgress
+    }
     
     var body: some View {
         ZStack {
@@ -11,6 +23,81 @@ struct PM5ManagerView: View {
             
             ScrollView {
                 VStack(spacing: 24) {
+                    // MARK: - 1:1接続との競合警告バナー
+                    if appViewModel.ergManager.connectionState != .disconnected {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 8) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundColor(.orange)
+                                Text("個人1:1接続中のPM5があります".localized)
+                                    .font(.subheadline)
+                                    .fontWeight(.bold)
+                                    .foregroundColor(.white)
+                            }
+                            Text("1対1接続中のPM5はBluetoothスキャンに表示されません。複数台モードで使用するには一度解除してください。".localized)
+                                .font(.caption)
+                                .foregroundColor(.white.opacity(0.75))
+                            Button(action: {
+                                appViewModel.ergManager.disconnect()
+                                if viewModel.isBluetoothPoweredOn && !viewModel.isScanning {
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                                        viewModel.startScanning()
+                                    }
+                                }
+                            }) {
+                                HStack {
+                                    Image(systemName: "bolt.slash.fill")
+                                    Text("1:1接続を解除してスキャン".localized)
+                                        .fontWeight(.bold)
+                                }
+                                .font(.caption)
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .background(Color.orange)
+                                .cornerRadius(8)
+                            }
+                        }
+                        .padding()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.orange.opacity(0.16))
+                        .cornerRadius(12)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12)
+                                .stroke(Color.orange.opacity(0.45), lineWidth: 1)
+                        )
+                    }
+
+                    // MARK: - 進行中セッション復帰ボタン
+                    if hasActiveSession {
+                        NavigationLink {
+                            ManagerWorkoutDashboardView(viewModel: viewModel)
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "play.circle.fill")
+                                    .font(.title3)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("進行中のダッシュボードに戻る".localized)
+                                        .font(.headline)
+                                        .fontWeight(.bold)
+                                    Text("計測データを保持したまま画面を再開します".localized)
+                                        .font(.caption)
+                                        .foregroundColor(.white.opacity(0.8))
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.bold())
+                            }
+                            .foregroundColor(.white)
+                            .padding()
+                            .frame(maxWidth: .infinity)
+                            .background(
+                                LinearGradient(colors: [Color(hex: "10B981"), Color(hex: "059669")], startPoint: .leading, endPoint: .trailing)
+                            )
+                            .cornerRadius(14)
+                            .shadow(color: Color(hex: "10B981").opacity(0.35), radius: 8, x: 0, y: 4)
+                        }
+                    }
                     
                     // MARK: - Bluetooth Status & Scan Control
                     PracticeSection(title: "Bluetooth", icon: "antenna.radiowaves.left.and.right") {
@@ -246,7 +333,7 @@ struct PM5ManagerView: View {
                 .padding()
             }
         }
-        .navigationTitle(SubscriptionManager.shared.currentPlan.pm5FeatureTitle)
+        .navigationTitle(subManager.currentPlan.pm5FeatureTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
         .animation(.easeInOut(duration: 0.3), value: viewModel.errorMessage)

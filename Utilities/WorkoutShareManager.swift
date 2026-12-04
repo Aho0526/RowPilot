@@ -60,30 +60,47 @@ class WorkoutShareManager {
         guard let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode([LocationData].self, from: data)
     }
+
+    private func loadWorkoutMetaFromFile(for id: UUID) -> WorkoutExtendedMeta? {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+        let url = docs.appendingPathComponent("WorkoutMeta/\(id.uuidString).json")
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(WorkoutExtendedMeta.self, from: data)
+    }
+
+    /// 遅延読み込みで未ロードとなっている詳細データをローカルJSONファイルから補完して返す
+    func resolvedRecordForExport(_ record: RowingRecord) -> RowingRecord {
+        var resolved = record
+        if resolved.dataPoints == nil || resolved.dataPoints?.isEmpty == true {
+            if let loadedPoints = loadDataPointsFromFile(for: record.id) {
+                resolved.dataPoints = loadedPoints
+            }
+        }
+        if resolved.crewInfo == nil {
+            if let loadedCrew = loadCrewInfoFromFile(for: record.id) {
+                resolved.crewInfo = loadedCrew
+            }
+        }
+        if resolved.routePoints == nil || resolved.routePoints?.isEmpty == true {
+            if let loadedRoute = loadRoutePointsFromFile(for: record.id) {
+                resolved.routePoints = loadedRoute
+            }
+        }
+        if let meta = loadWorkoutMetaFromFile(for: record.id) {
+            if resolved.splits == nil || resolved.splits?.isEmpty == true { resolved.splits = meta.splits }
+            if resolved.weather == nil { resolved.weather = meta.weather }
+            if resolved.tide == nil { resolved.tide = meta.tide }
+            if resolved.rpe == nil { resolved.rpe = meta.rpe }
+            if resolved.weightKg == nil { resolved.weightKg = meta.weightKg }
+        }
+        return resolved
+    }
     
     // MARK: - Export
     
     /// RowingRecordをJSONファイルとしてtempディレクトリに書き出す
     func exportRecord(_ record: RowingRecord) -> URL? {
-        var recordToShare = record
-        
-        // メモリ上に欠落しているデータをファイルから補完する（1:1共有でグラフデータ等を確実に含めるため）
-        if recordToShare.dataPoints == nil || recordToShare.dataPoints?.isEmpty == true {
-            if let loadedPoints = loadDataPointsFromFile(for: record.id) {
-                recordToShare.dataPoints = loadedPoints
-            }
-        }
-        if recordToShare.crewInfo == nil {
-            if let loadedCrew = loadCrewInfoFromFile(for: record.id) {
-                recordToShare.crewInfo = loadedCrew
-            }
-        }
-        if recordToShare.routePoints == nil || recordToShare.routePoints?.isEmpty == true {
-            if let loadedRoute = loadRoutePointsFromFile(for: record.id) {
-                recordToShare.routePoints = loadedRoute
-            }
-        }
-        
+        let recordToShare = resolvedRecordForExport(record)
         let sharedData = SharedWorkoutData(record: recordToShare)
         
         guard let jsonData = try? JSONEncoder().encode(sharedData) else {
@@ -106,9 +123,11 @@ class WorkoutShareManager {
     /// マネージャーモード用のレコードを共有用に加工（メモに「Recorded by Manager Mode」を追加）
     func prepareManagerRecord(_ record: RowingRecord) -> RowingRecord {
         var modified = record
-        let managerNote = "📋 Recorded by Manager Mode"
+        let managerNote = "Recorded by Manager Mode"
         if let existingNotes = modified.notes, !existingNotes.isEmpty {
-            modified.notes = "\(existingNotes)\n\(managerNote)"
+            if !existingNotes.contains(managerNote) {
+                modified.notes = "\(existingNotes)\n\(managerNote)"
+            }
         } else {
             modified.notes = managerNote
         }
@@ -203,78 +222,82 @@ class WorkoutShareManager {
             }
         }
         
-        recordManager.addRecord(record)
+        // 外部ファイルからの取り込みは閲覧用のローカル記録として扱い、チーム自動送信/一括送信対象から除外する (C-2)
+        recordManager.unmarkRecordDeleted(recordID: recordId)
+        recordManager.markAsExternalImport(recordID: recordId)
+        recordManager.addRecord(record, shouldUploadToTeam: false, syncToICloud: true)
         return .success
     }
     
     // MARK: - Share Sheet
+
+    /// 最前面VCかつiPad Popover対応でUIActivityViewControllerを表示する共通ヘルパー
+    private func presentActivitySheet(for fileURL: URL, from sourceView: UIView? = nil) {
+        DispatchQueue.main.async {
+            guard let presenter = self.getTopViewController() else { return }
+
+            let activityVC = UIActivityViewController(
+                activityItems: [fileURL],
+                applicationActivities: nil
+            )
+
+            // iPad対応: sourceView未指定でも画面中央をアンカーにしてクラッシュを防止
+            if let popover = activityVC.popoverPresentationController {
+                if let sourceView = sourceView {
+                    popover.sourceView = sourceView
+                    popover.sourceRect = sourceView.bounds
+                } else {
+                    popover.sourceView = presenter.view
+                    popover.sourceRect = CGRect(
+                        x: presenter.view.bounds.midX,
+                        y: presenter.view.bounds.midY,
+                        width: 0,
+                        height: 0
+                    )
+                    popover.permittedArrowDirections = []
+                }
+            }
+
+            activityVC.completionWithItemsHandler = { _, _, _, _ in
+                try? FileManager.default.removeItem(at: fileURL)
+            }
+
+            presenter.present(activityVC, animated: true)
+        }
+    }
     
     /// UIActivityViewControllerを表示
     func presentShareSheet(for record: RowingRecord, from sourceView: UIView? = nil) {
         guard let fileURL = exportRecord(record) else { return }
-        
-        let activityVC = UIActivityViewController(
-            activityItems: [fileURL],
-            applicationActivities: nil
-        )
-        
-        // iPad対応: sourceViewが必要
-        if let sourceView = sourceView {
-            activityVC.popoverPresentationController?.sourceView = sourceView
-            activityVC.popoverPresentationController?.sourceRect = sourceView.bounds
-        }
-        
-        // クリーンアップ
-        activityVC.completionWithItemsHandler = { _, _, _, _ in
-            try? FileManager.default.removeItem(at: fileURL)
-        }
-        
-        DispatchQueue.main.async {
-            if let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
-               let rootVC = windowScene.windows.first?.rootViewController {
-                // 既に表示中のVCがあればそちらから表示
-                let presenter = rootVC.presentedViewController ?? rootVC
-                presenter.present(activityVC, animated: true)
-            }
-        }
+        presentActivitySheet(for: fileURL, from: sourceView)
     }
     
     /// RowingRecordをCSVファイルとしてtempディレクトリに書き出して共有
     func presentCSVShareSheet(for record: RowingRecord, from sourceView: UIView? = nil) {
         guard let fileURL = exportRecordToCSV(record) else { return }
-        
-        let activityVC = UIActivityViewController(
-            activityItems: [fileURL],
-            applicationActivities: nil
-        )
-        
-        // iPad対応
-        if let sourceView = sourceView {
-            activityVC.popoverPresentationController?.sourceView = sourceView
-            activityVC.popoverPresentationController?.sourceRect = sourceView.bounds
-        }
-        
-        activityVC.completionWithItemsHandler = { _, _, _, _ in
-            try? FileManager.default.removeItem(at: fileURL)
-        }
-        
-        DispatchQueue.main.async {
-            if let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
-               let rootVC = windowScene.windows.first?.rootViewController {
-                let presenter = rootVC.presentedViewController ?? rootVC
-                presenter.present(activityVC, animated: true)
-            }
-        }
+        presentActivitySheet(for: fileURL, from: sourceView)
+    }
+
+    /// 複数のRowingRecord（マネージャーセッション等）を1つのCSVにまとめて共有
+    func presentMultiCSVShareSheet(for records: [RowingRecord], titlePrefix: String = "ManagerSession", from sourceView: UIView? = nil) {
+        guard let fileURL = exportRecordsToCSV(records, titlePrefix: titlePrefix) else { return }
+        presentActivitySheet(for: fileURL, from: sourceView)
+    }
+
+    /// クラウドのチーム記録一覧（1件または複数件）をCSVとして共有
+    func presentTeamWorkoutsCSVShareSheet(for workouts: [CloudflareWorkoutRecord], teamName: String = "Team", from sourceView: UIView? = nil) {
+        guard let fileURL = exportTeamWorkoutsToCSV(workouts, teamName: teamName) else { return }
+        presentActivitySheet(for: fileURL, from: sourceView)
     }
     
     /// RowingRecordをCSV形式で保存し、その一時ファイルのURLを返す
     func exportRecordToCSV(_ record: RowingRecord) -> URL? {
-        let recordToShare = record
+        let recordToShare = resolvedRecordForExport(record)
         var csvString = ""
         
         // メタデータ部
         csvString += "RowPilot Workout Record Summary\n"
-        csvString += "Date,Duration (seconds),Distance (meters),Avg SPM,Avg Pace (seconds/500m),Avg Pace (formatted),Avg Speed (km/h),Avg Watt,Device,Notes\n"
+        csvString += "Date,Duration (seconds),Distance (meters),Avg SPM,Avg Pace (seconds/500m),Avg Pace (formatted),Avg Speed (km/h),Avg Watt,Calories (kcal),Avg Heart Rate (bpm),Max Heart Rate (bpm),Device,Notes\n"
         
         let csvDateFormatter = DateFormatter()
         csvDateFormatter.locale = Locale(identifier: "en_US_POSIX")
@@ -287,22 +310,37 @@ class WorkoutShareManager {
         let avgPaceFormatted = recordToShare.formattedPace
         let avgSpeed = recordToShare.averageSpeed
         let avgWatt = recordToShare.averageWatt ?? 0
+        let calStr = recordToShare.calories.map { String($0) } ?? ""
+        let avgHrStr = recordToShare.averageHeartRate.map { String($0) } ?? ""
+        let maxHrStr = recordToShare.maxHeartRate.map { String($0) } ?? ""
         let device = recordToShare.pm5CustomName ?? recordToShare.pm5SerialNumber ?? "N/A"
+        let notesRaw = recordToShare.notes ?? ""
         
-        // notesの改行とダブルクォーテーションをエスケープ
-        let notesClean = (recordToShare.notes ?? "")
-            .replacingOccurrences(of: "\"", with: "\"\"")
-        let notesVal = "\"\(notesClean)\""
-        
-        csvString += "\(dateStr),\(durationVal),\(distanceVal),\(avgSPM),\(avgPaceSec),\(avgPaceFormatted),\(avgSpeed),\(avgWatt),\(device),\(notesVal)\n"
+        let summaryRow = [
+            escapeCSVCell(dateStr),
+            String(durationVal),
+            String(distanceVal),
+            String(avgSPM),
+            String(avgPaceSec),
+            escapeCSVCell(avgPaceFormatted),
+            String(avgSpeed),
+            String(avgWatt),
+            calStr,
+            avgHrStr,
+            maxHrStr,
+            escapeCSVCell(device),
+            escapeCSVCell(notesRaw)
+        ].joined(separator: ",")
+        csvString += "\(summaryRow)\n"
 
         // 時系列データポイント部
         if let dataPoints = recordToShare.dataPoints, !dataPoints.isEmpty {
             csvString += "\nTime Series Data Points\n"
-            csvString += "Time Offset (seconds),Distance (meters),Pace (seconds/500m),SPM,Watt\n"
+            csvString += "Time Offset (seconds),Distance (meters),Pace (seconds/500m),SPM,Watt,Heart Rate (bpm)\n"
             for point in dataPoints {
                 let distStr = point.distance.map { String($0) } ?? ""
-                csvString += "\(point.timeOffset),\(distStr),\(point.pace),\(point.spm),\(point.power)\n"
+                let hrStr = point.heartRate.map { String($0) } ?? ""
+                csvString += "\(point.timeOffset),\(distStr),\(point.pace),\(point.spm),\(point.power),\(hrStr)\n"
             }
         }
         
@@ -321,7 +359,85 @@ class WorkoutShareManager {
             return nil
         }
     }
+
+    /// 複数のRowingRecordを1つの一覧CSVとして書き出す
+    func exportRecordsToCSV(_ records: [RowingRecord], titlePrefix: String = "ManagerSession") -> URL? {
+        guard !records.isEmpty else { return nil }
+        let csvDateFormatter = DateFormatter()
+        csvDateFormatter.locale = Locale(identifier: "en_US_POSIX")
+        csvDateFormatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+
+        var csvString = "Date,Device,Duration (seconds),Distance (meters),Avg SPM,Avg Pace (seconds/500m),Avg Pace (formatted),Avg Speed (km/h),Avg Watt,Calories (kcal),Avg Heart Rate (bpm),Max Heart Rate (bpm),Notes\n"
+
+        for raw in records {
+            let r = resolvedRecordForExport(raw)
+            let dateStr = csvDateFormatter.string(from: r.date)
+            let isIndoor = (r.tags?.contains("Indoor") == true) || r.isManagerMode || (r.pm5SerialNumber != nil)
+            let device = r.pm5CustomName ?? r.pm5SerialNumber ?? (isIndoor ? "PM5" : "GPS")
+            let avgWatt = r.averageWatt ?? 0
+            let calStr = r.calories.map { String($0) } ?? ""
+            let avgHR = r.averageHeartRate.map { String($0) } ?? ""
+            let maxHR = r.maxHeartRate.map { String($0) } ?? ""
+            let notes = r.notes?.replacingOccurrences(of: "\n", with: " ") ?? ""
+            csvString += "\(escapeCSVCell(dateStr)),\(escapeCSVCell(device)),\(String(format: "%.1f", r.duration)),\(String(format: "%.1f", r.distance)),\(String(format: "%.1f", r.averageSPM)),\(String(format: "%.1f", r.averagePace)),\(escapeCSVCell(r.formattedPace)),\(String(format: "%.2f", r.averageSpeed)),\(avgWatt),\(calStr),\(avgHR),\(maxHR),\(escapeCSVCell(notes))\n"
+        }
+
+        let safePrefix = titlePrefix.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: " ", with: "_")
+        let fileName = "RowPilot_\(safePrefix)_\(formatDateForFileName(records.first?.date ?? Date())).csv"
+        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent(fileName)
+        do {
+            try ("\u{FEFF}" + csvString).write(to: tempURL, atomically: true, encoding: .utf8)
+            return tempURL
+        } catch {
+            print("WorkoutShareManager: Failed to write multi CSV file: \(error)")
+            return nil
+        }
+    }
+
+    /// クラウドのチーム記録一覧をCSVとして書き出す
+    func exportTeamWorkoutsToCSV(_ workouts: [CloudflareWorkoutRecord], teamName: String = "Team") -> URL? {
+        guard !workouts.isEmpty else { return nil }
+        var csvString = "Recorded On,Athlete,Type,Format,Distance (m),Duration (s),Avg Pace (500m),Avg SPM,Avg Watt,Calories (kcal),Avg HR,Max HR,RPE,Weight (kg),Notes\n"
+
+        for w in workouts {
+            let athlete = w.athlete_name ?? "Unknown"
+            let paceFormatted = w.split_500m_sec.map { formatPace($0) } ?? ""
+            let spmStr = w.stroke_rate.map { String(format: "%.1f", $0) } ?? ""
+            let wattStr = w.average_watt.map { String(format: "%.0f", $0) } ?? ""
+            let calStr = w.calories.map { String(format: "%.0f", $0) } ?? ""
+            let avgHR = w.avg_heart_rate.map { String(format: "%.0f", $0) } ?? ""
+            let maxHR = w.max_heart_rate.map { String(format: "%.0f", $0) } ?? ""
+            let rpeStr = w.rpe.map { String($0) } ?? ""
+            let weightVal = w.effective_weight_kg ?? w.weight_kg
+            let weightStr = weightVal.map { String(format: "%.1f", $0) } ?? ""
+            let distStr = w.distance_m.map { String(format: "%.1f", $0) } ?? "0.0"
+            let durStr = w.duration_sec.map { String(format: "%.1f", $0) } ?? "0.0"
+            let notes = (w.notes ?? "").replacingOccurrences(of: "\n", with: " ")
+
+            csvString += "\(escapeCSVCell(w.recorded_on)),\(escapeCSVCell(athlete)),\(escapeCSVCell(w.type)),\(escapeCSVCell(w.format)),\(distStr),\(durStr),\(escapeCSVCell(paceFormatted)),\(spmStr),\(wattStr),\(calStr),\(avgHR),\(maxHR),\(rpeStr),\(weightStr),\(escapeCSVCell(notes))\n"
+        }
+
+        let safeTeam = teamName.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: " ", with: "_")
+        let fileName = "RowPilot_\(safeTeam)_\(formatDateForFileName(Date())).csv"
+        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent(fileName)
+        do {
+            try ("\u{FEFF}" + csvString).write(to: tempURL, atomically: true, encoding: .utf8)
+            return tempURL
+        } catch {
+            print("WorkoutShareManager: Failed to write team CSV file: \(error)")
+            return nil
+        }
+    }
     
+    private func escapeCSVCell(_ value: String) -> String {
+        var sanitized = value
+        if let first = sanitized.first, first == "=" || first == "+" || first == "-" || first == "@" || first == "\t" || first == "\r" {
+            sanitized = "'" + sanitized
+        }
+        let escaped = sanitized.replacingOccurrences(of: "\"", with: "\"\"")
+        return "\"\(escaped)\""
+    }
+
     private func formatPace(_ pace: TimeInterval) -> String {
         guard pace.isFinite && pace > 0 else { return "0:00" }
         let totalSeconds = Int(pace)

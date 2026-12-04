@@ -96,14 +96,16 @@ enum BoatType: String, Codable, CaseIterable, Identifiable {
 struct CrewInfo: Codable, Equatable {
     var boatType: BoatType
     var members: [String]  // 座席順に格納。空文字 = 未入力
-    
+    var memberIds: [String?]? = nil // 座席順のチームメンバーID (任意)
+
     /// 空のメンバー配列で初期化
     init(boatType: BoatType) {
         self.boatType = boatType
         self.members = Array(repeating: "", count: boatType.totalSeats)
+        self.memberIds = Array(repeating: nil, count: boatType.totalSeats)
     }
-    
-    init(boatType: BoatType, members: [String]) {
+
+    init(boatType: BoatType, members: [String], memberIds: [String?]? = nil) {
         self.boatType = boatType
         // メンバー数が座席数と合わない場合は調整
         if members.count == boatType.totalSeats {
@@ -115,13 +117,36 @@ struct CrewInfo: Codable, Equatable {
             }
             self.members = Array(adjusted.prefix(boatType.totalSeats))
         }
+        if let memberIds {
+            var adjustedIds = memberIds
+            while adjustedIds.count < boatType.totalSeats {
+                adjustedIds.append(nil)
+            }
+            self.memberIds = Array(adjustedIds.prefix(boatType.totalSeats))
+        } else {
+            self.memberIds = nil
+        }
     }
-    
+
+    /// チームメンバーIDとして紐付けられた重複なしリスト
+    var linkedAthleteIds: [String] {
+        guard let memberIds else { return [] }
+        var seen = Set<String>()
+        var result: [String] = []
+        for candidate in memberIds {
+            guard let id = candidate?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !id.isEmpty,
+                  seen.insert(id).inserted else { continue }
+            result.append(id)
+        }
+        return result
+    }
+
     /// 入力済みのメンバー数
     var filledCount: Int {
         members.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.count
     }
-    
+
     /// 全座席が入力済みか
     var isComplete: Bool {
         filledCount == members.count

@@ -5,7 +5,6 @@ import MessageUI
 /// GeometryReaderでwidth > heightを判定し、縦横画面を切り替える
 struct RowModeContainerView: View {
     @EnvironmentObject var app: AppViewModel
-    @ObservedObject private var soundManager = SoundManager.shared
     @ObservedObject private var settingsManager = SettingsManager.shared
     
     /// 前回のジオメトリ状態を追跡してロック解除タイミングを検出
@@ -28,64 +27,84 @@ struct RowModeContainerView: View {
                 let isLandscape = geo.size.width > geo.size.height
                 
                 Group {
-                    if isLandscape && !app.landscapeLocked {
-                        // 横画面かつロックされていない場合
+                    if isLandscape {
+                        // 横画面
                         LandscapeView()
                             // iPadではタブバーを隠さない（常時表示の要求に対応）
                             .toolbar(isIPad ? .visible : .hidden, for: .tabBar)
                     } else {
-                        // 縦画面、またはロック中
+                        // 縦画面
                         PortraitView()
+                            .toolbar(.visible, for: .tabBar)
                     }
-                }
-                .onChange(of: isLandscape) { _, newValue in
-                    // 横→縦に戻った時にロック解除
-                    if !newValue && app.landscapeLocked {
-                        app.unlockLandscape()
-                    }
-                }
-                
-                // 画面回転後も継続してSOS警報を停止できるフローティングバナー (M-8)
-                if soundManager.isSOSActive {
-                    VStack {
-                        HStack(spacing: 12) {
-                            Image(systemName: "sos.circle.fill")
-                                .font(.title2)
-                                .foregroundColor(.white)
-                            Text("SOS Alarm Active".localized)
-                                .font(.subheadline.bold())
-                                .foregroundColor(.white)
-                            Spacer()
-                            Button(action: {
-                                soundManager.stopSOS()
-                            }) {
-                                Text("Stop SOS".localized)
-                                    .font(.caption.bold())
-                                    .foregroundColor(.red)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(Color.white)
-                                    .cornerRadius(14)
-                            }
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .background(Color.red.opacity(0.92))
-                        .cornerRadius(14)
-                        .padding(.horizontal, 16)
-                        .padding(.top, 12)
-                        .shadow(color: .black.opacity(0.35), radius: 6, y: 3)
-                        Spacer()
-                    }
-                    .zIndex(300)
                 }
             }
             .sheet(isPresented: $showingSOSMessage) {
                 if MFMessageComposeViewController.canSendText() {
-                    MessageComposeView(recipients: [SettingsManager.shared.settings.sosContactPhone], body: currentSOSMessage)
+                    MessageComposeView(
+                        recipients: [SettingsManager.shared.settings.sosContactPhone.trimmingCharacters(in: .whitespacesAndNewlines)],
+                        body: currentSOSMessage
+                    )
                 } else {
-                    Text("SMS is not available")
+                    NavigationStack {
+                        VStack(spacing: 20) {
+                            Image(systemName: "message.badge.filled.fill")
+                                .font(.system(size: 48))
+                                .foregroundColor(.red)
+                            Text("この端末ではSMSを送信できません".localized)
+                                .font(.headline)
+                            Text(currentSOSMessage)
+                                .font(.caption)
+                                .padding()
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.secondary.opacity(0.12))
+                                .cornerRadius(12)
+                            Button {
+                                UIPasteboard.general.string = currentSOSMessage
+                            } label: {
+                                Label("位置情報メッセージをコピー".localized, systemImage: "doc.on.doc")
+                                    .fontWeight(.bold)
+                                    .frame(maxWidth: .infinity)
+                                    .padding()
+                                    .background(Color.red)
+                                    .foregroundColor(.white)
+                                    .cornerRadius(12)
+                            }
+                            Spacer()
+                        }
+                        .padding()
+                        .navigationTitle("SOS")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .navigationBarTrailing) {
+                                Button("閉じる".localized) {
+                                    showingSOSMessage = false
+                                }
+                            }
+                        }
+                    }
                 }
+            }
+            .alert("Save Record".localized, isPresented: $app.showingRowModeSaveAlert) {
+                Button("Save".localized, role: .none) {
+                    app.wasRecordingBeforeSaveAlert = false
+                    app.saveCurrentRowModeRecord()
+                }
+                Button("Discard".localized, role: .destructive) {
+                    app.wasRecordingBeforeSaveAlert = false
+                    app.resetSession()
+                }
+                Button("Cancel".localized, role: .cancel) {
+                    if app.wasRecordingBeforeSaveAlert {
+                        app.resumeSession()
+                    }
+                    app.wasRecordingBeforeSaveAlert = false
+                }
+            } message: {
+                let isVeryShort = app.locationManager.totalDistance < 1 && app.elapsedTime < 5
+                Text(isVeryShort
+                     ? "計測距離が0mの短いセッションです。保存しますか？".localized
+                     : "Do you want to save this rowing record?".localized)
             }
             .onChange(of: app.pendingSOSMessage) { _, newValue in
                 if let msg = newValue {

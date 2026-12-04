@@ -12,6 +12,7 @@ class AppDelegate: NSObject, UIApplicationDelegate {
 struct RowPilotApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @StateObject private var app = AppViewModel()
+    @ObservedObject private var settingsManager = SettingsManager.shared
     @Environment(\.scenePhase) private var scenePhase
     
     // Import state
@@ -23,6 +24,10 @@ struct RowPilotApp: App {
     // iCloud起動読み込み
     @State private var iCloudImportBannerMessage: String?
     @State private var showICloudImportBanner = false
+
+    // Web認証ディープリンク
+    @State private var webAuthDeepLinkCode: String?
+    @State private var showWebAuthDeepLinkSheet = false
 
     var body: some Scene {
         WindowGroup {
@@ -75,18 +80,31 @@ struct RowPilotApp: App {
                 app.handleScenePhaseChange(newPhase)
                 if newPhase == .active {
                     TeamRecordUploader.shared.flushPendingOperations()
+                    Task {
+                        await SubscriptionManager.shared.refreshSubscriptionStatusIfNeeded()
+                    }
                 }
             }
             .onChange(of: app.isSplashVisible) { _, isVisible in
                 // スプラッシュ終了後（起動時）にGPS権限リクエストおよびiCloud同期を実行
                 if !isVisible {
                     app.onSplashFinished()
-                    importFromICloudOnLaunch()
+                    importFromICloudOnLaunchIfReady()
                     TeamRecordUploader.shared.flushPendingOperations()
                 }
             }
+            .onReceive(NotificationCenter.default.publisher(for: .nPersistentStoreChanged)) { _ in
+                importFromICloudOnLaunchIfReady()
+            }
             .onOpenURL { url in
-                handleIncomingFile(url: url)
+                if url.scheme?.lowercased() == "rowpilot" {
+                    handleDeepLink(url: url)
+                } else {
+                    handleIncomingFile(url: url)
+                }
+            }
+            .sheet(isPresented: $showWebAuthDeepLinkSheet) {
+                WebLoginApproveSheet(initialCode: webAuthDeepLinkCode)
             }
             .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("TeamWorkoutUploadFailed"))) { notification in
                 if let errorMsg = notification.userInfo?["error"] as? String {
@@ -120,8 +138,16 @@ struct RowPilotApp: App {
         }
     }
     
-    // MARK: - File Import Handling
-    
+    // MARK: - Deep Link & File Import Handling
+
+    private func handleDeepLink(url: URL) {
+        guard url.host?.lowercased() == "web-auth" else { return }
+        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let code = components?.queryItems?.first(where: { $0.name == "code" })?.value
+        webAuthDeepLinkCode = code
+        showWebAuthDeepLinkSheet = true
+    }
+
     private func handleIncomingFile(url: URL) {
         let settings = SettingsManager.shared.settings
         
@@ -170,7 +196,19 @@ struct RowPilotApp: App {
     }
     
     // MARK: - iCloud Launch Import
-    
+
+    @State private var hasImportedICloudOnLaunch = false
+
+    private func importFromICloudOnLaunchIfReady() {
+        guard !app.isSplashVisible,
+              PersistenceController.shared.isStoreLoaded,
+              !hasImportedICloudOnLaunch else {
+            return
+        }
+        hasImportedICloudOnLaunch = true
+        importFromICloudOnLaunch()
+    }
+
     private func importFromICloudOnLaunch() {
         let settings = SettingsManager.shared.settings
         guard settings.iCloudSyncEnabled else { return }

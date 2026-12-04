@@ -26,11 +26,12 @@ Note: Standard fixed time is 0x01, fixed distance is 0x02.
 Command ID	Name	Role in Variable Intervals
 
 | Command ID | Name | Role in Variable Intervals |
-|------------|------|----------------------------|
-| 0x01	| SET_WORKOUTTYPE |	Sets context to 0x08. |
-| 0x18	| SET_INTERVAL_INDEX | Defines which interval (0-based) is being configured.|
-| 0x14	| CONFIGURE_WORKOUT	| Stateful Trigger: Signals the firmware to append/update the current interval builder.
-| 0x13 | SET_DISPLAY_WORKOUT | Finalizes the transaction and commits the UI.
+|---|---|---|
+| `0x01` | `CSAFE_PM_SET_WORKOUTTYPE` | Sets context to `0x08` (Variable Interval) inside `0x76` (`CSAFE_SETPMCFG_CMD`). |
+| `0x18` | `CSAFE_PM_WORKOUTINTERVALCOUNT` | Sets 0-based interval index (`0..<50`). |
+| `0x17` | `CSAFE_PM_SET_INTERVALTYPE` | Interval work type (`0x01` Dist, `0x00` Time, `0x06` Calorie). |
+| `0x14` | `CSAFE_PM_CONFIGURE_WORKOUT` | Commits the current interval block into the PM5 builder. |
+| `0x13` | `CSAFE_PM_SET_SCREENSTATE` | Finalizes configuration on the last frame (`0x13 0x02 0x01 0x01`). |
 
 ---
 ### 4. Multi-Frame Append Strategy
@@ -126,15 +127,11 @@ Frame 1: Interval 1 (including initialization) + Interval 2
 Frame 2: Interval 3 + Interval 4
 Frame 3: Interval 5 (including confirmation)
 
-Framing & Transmission Control (sendCSAFEChunkedSequence):
-• Logical payloads are wrapped into valid CSAFE frames:
-  - 1:1 Mode: 0xF1 + byteStuff(payload + checksum) + 0xF2 (Standard Frame)
-  - 1:N Mode: 0xF0 [Dest] [Src] + byteStuff(payload + checksum) + 0xF2 (Extended Frame)
-• Divide Frame 1 into 20-byte BLE MTU chunks (sendCSAFEChunked) and transmit them at 100 ms intervals.
-• Once Frame 1 has been fully transmitted, insert a 100 ms delay.
-• Similarly, split Frame 2 into 20-byte chunks and transmit at 100 ms intervals.
-• Once Frame 2 has been fully transmitted, insert a 100 ms delay.
-• Similarly, split Frame 3 into 20-byte chunks and transmit at 100 ms intervals.
+Framing & Transmission Control:
+• Logical payloads (up to 50 variable intervals) are wrapped into Standard CSAFE frames:
+  - 0xF1 + byteStuff(0x76 + length + payload + checksum) + 0xF2
+• Manager Mode (`PM5ManagerViewModel`): Dispatches each complete CSAFE frame over BLE ATT MTU without manual 20-byte chunking, waiting for the PM5 response / queue confirmation between frames.
+• Practice Mode (`RowErgManager`): Serializes chunked writes sequentially through a FIFO queue (`pendingCSAFEQueue`) with inter-chunk delays.
 ```
 
 ---

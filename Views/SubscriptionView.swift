@@ -10,7 +10,6 @@ private extension SubscriptionPlan {
         case .manager: return "briefcase.fill"
         case .team: return "person.3.fill"
         case .max:  return "crown.fill"
-        case .organization: return "building.fill"
         }
     }
 
@@ -21,7 +20,6 @@ private extension SubscriptionPlan {
         case .manager: return [Color(hex: "7B2FBE"), Color(hex: "C77DFF")]
         case .team: return [Color(hex: "10B981"), Color(hex: "065F46")]
         case .max:  return [Color(hex: "F59E0B"), Color(hex: "B45309")]
-        case .organization: return [Color(hex: "6366F1"), Color(hex: "4338CA")]
         }
     }
 
@@ -34,7 +32,6 @@ private extension SubscriptionPlan {
         case .manager: return "個人指導者・コーチ向け".localized
         case .team: return "高校部活・サークル向け".localized
         case .max:  return "顧問・監督・強豪校向け最上位".localized
-        case .organization: return "中〜大規模チームで共有して使う".localized
         }
     }
 
@@ -42,35 +39,31 @@ private extension SubscriptionPlan {
     var periodString: String {
         switch self {
         case .free: return "無料"
-        case .pro, .manager, .team, .max, .organization: return "月額（毎月自動更新）"
+        case .pro, .manager, .team, .max: return "月額（毎月自動更新）"
         }
     }
 
     var allFeatures: [(String, Bool)] {
         let all: [(String, [SubscriptionPlan])] = [
-            ("潮汐情報の確認".localized,                 [.free, .pro, .team, .max, .manager, .organization]),
-            ("GPSレート計".localized,                    [.free, .pro, .team, .max, .manager, .organization]),
-            ("PM5との1:1接続".localized,                [.free, .pro, .team, .max, .manager, .organization]),
-            ("リギングの管理".localized,                 [.free, .pro, .team, .max, .manager, .organization]),
-            ("iCloudバックアップ".localized,             [.free, .pro, .team, .max, .manager, .organization]),
-            ("Force Curve の表示".localized,             [.pro, .team, .max, .manager, .organization]),
-            ("全国潮位の任意選択・確認".localized,         [.pro, .team, .max, .manager, .organization]),
-            ("複数人クルーの編成・管理".localized,         [.pro, .team, .max, .manager, .organization]),
-            ("ゴーストレース機能".localized,             [.pro, .team, .max, .manager, .organization]),
-            ("Strava同期 (準備中)".localized,            [.pro, .team, .max, .manager, .organization]),
+            ("潮汐情報の確認".localized,                 [.free, .pro, .team, .max, .manager]),
+            ("GPSレート計".localized,                    [.free, .pro, .team, .max, .manager]),
+            ("PM5との1:1接続".localized,                [.free, .pro, .team, .max, .manager]),
+            ("リギングの管理".localized,                 [.free, .pro, .team, .max, .manager]),
+            ("iCloudバックアップ".localized,             [.free, .pro, .team, .max, .manager]),
+            ("Force Curve の表示".localized,             [.pro, .team, .max, .manager]),
+            ("全国潮位の任意選択・確認".localized,         [.pro, .team, .max, .manager]),
+            ("複数人クルーの編成・管理".localized,         [.pro, .team, .max, .manager]),
+            ("ゴーストレース機能".localized,             [.pro, .team, .max, .manager]),
             ("PM5 複数台同時接続 (最大4台)".localized,   [.pro]),
-            ("PM5 複数台同時接続 (最大10台)".localized,  [.team, .max, .organization, .manager]),
-            ("リアルタイム一斉トレーニング".localized,    [.pro, .team, .max, .organization, .manager]),
+            ("PM5 複数台同時接続 (最大10台)".localized,  [.team, .max, .manager]),
+            ("リアルタイム一斉トレーニング".localized,    [.pro, .team, .max, .manager]),
             ("マネージャープランの共有 (1名)".localized,    [.team]),
             ("マネージャープランの共有 (3名)".localized,    [.max]),
-            ("マネージャープランの共有 (最大5名)".localized, [.organization]),
             ("メンバー管理 (最大30名)".localized,         [.team]),
             ("メンバー管理 (最大100名)".localized,        [.max]),
-            ("メンバー管理 (最大200名)".localized,        [.organization]),
             ("管理者の指定 (3名)".localized,             [.max]),
-            ("管理者の指定 (7名)".localized,             [.organization]),
-            ("CSV形式での記録出力".localized,             [.max, .organization]),
-            ("レースビュー (エルゴ競走モード)".localized,     [.max, .organization]),
+            ("CSV形式での記録出力".localized,             [.max]),
+            ("レースビュー (エルゴ競走モード)".localized,     [.max]),
         ]
         return all
             .filter { item in
@@ -80,19 +73,13 @@ private extension SubscriptionPlan {
                 } else if self == .manager {
                     return !name.contains("共有 (") && !name.contains("メンバー管理") && !name.contains("管理者の指定") && !name.contains("(最大4台)")
                 } else if self == .team {
-                    return !name.contains("共有 (3名)") && !name.contains("共有 (最大5名)") &&
-                           !name.contains("メンバー管理 (最大100名)") && !name.contains("メンバー管理 (最大200名)") &&
+                    return !name.contains("共有 (3名)") &&
+                           !name.contains("メンバー管理 (最大100名)") &&
                            !name.contains("管理者の指定") &&
                            !name.contains("(最大4台)")
                 } else if self == .max {
-                    return !name.contains("共有 (1名)") && !name.contains("共有 (最大5名)") &&
-                           !name.contains("メンバー管理 (最大30名)") && !name.contains("メンバー管理 (最大200名)") &&
-                           !name.contains("管理者の指定 (7名)") &&
-                           !name.contains("(最大4台)")
-                } else if self == .organization {
-                    return !name.contains("共有 (1名)") && !name.contains("共有 (3名)") &&
-                           !name.contains("メンバー管理 (最大30名)") && !name.contains("メンバー管理 (最大100名)") &&
-                           !name.contains("管理者の指定 (3名)") &&
+                    return !name.contains("共有 (1名)") &&
+                           !name.contains("メンバー管理 (最大30名)") &&
                            !name.contains("(最大4台)")
                 } else {
                     return !name.contains("共有 (") && !name.contains("メンバー管理") && !name.contains("管理者の指定") && !name.contains("(最大10台)")
@@ -109,20 +96,6 @@ struct SubscriptionView: View {
     @State private var isRestoring = false
     @State private var showingRestoreAlert = false
     @State private var restoreAlertMessage = ""
-
-    /// Organization 廃止案内バナーの表示判定（2026年10月1日 00:00:00 JST まで表示）
-    private var shouldShowOrgSunsetNotice: Bool {
-        var components = DateComponents()
-        components.year = 2026
-        components.month = 10
-        components.day = 1
-        components.hour = 0
-        components.minute = 0
-        components.second = 0
-        components.timeZone = TimeZone(identifier: "Asia/Tokyo") ?? TimeZone(secondsFromGMT: 9 * 3600)
-        let expiryDate = Calendar.current.date(from: components) ?? Date(timeIntervalSince1970: 1790780400)
-        return Date() < expiryDate
-    }
 
     var body: some View {
         ZStack {
@@ -240,35 +213,16 @@ struct SubscriptionView: View {
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundColor(Color.orange)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("現在『\(plan.displayName)』プランに加入中".localized)
+                        Text(LocalizationManager.shared.language == .japanese
+                             ? "現在『\(plan.displayName)』プランに加入中"
+                             : "Currently subscribed to \(plan.displayName)")
                             .font(.caption2)
                             .foregroundColor(.white.opacity(0.55))
-                        Text("\(pendingDate.formatted(.dateTime.year().month().day()))以降に、『\(pending.displayName)』プランに自動的に変更されます。".localized)
+                        Text(LocalizationManager.shared.language == .japanese
+                             ? "\(pendingDate.formatted(.dateTime.year().month().day()))以降に、『\(pending.displayName)』プランに自動的に変更されます。"
+                             : "Will automatically switch to \(pending.displayName) on \(pendingDate.formatted(.dateTime.year().month().day())).")
                             .font(.caption2)
                             .foregroundColor(.white.opacity(0.55))
-                    }
-                    Spacer()
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(Color.orange.opacity(0.12))
-            }
-
-            // Organization プラン廃止のお知らせバナー（2026/10/1に自動非表示）
-            if plan == .organization && shouldShowOrgSunsetNotice {
-                Divider().background(Color.white.opacity(0.1))
-                HStack(spacing: 10) {
-                    Image(systemName: "info.circle.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(Color.orange)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Organizationプランの廃止について".localized)
-                            .font(.caption2)
-                            .fontWeight(.bold)
-                            .foregroundColor(.orange)
-                        Text("Organizationプランは廃止されました。次回更新時に自動的にMAXプランへ移行されます。".localized)
-                            .font(.caption2)
-                            .foregroundColor(.white.opacity(0.75))
                     }
                     Spacer()
                 }
@@ -338,7 +292,7 @@ struct SubscriptionView: View {
                 }
             }
 
-            if subManager.currentPlan.hasTeamFeature {
+            if subManager.ownPlan.hasTeamFeature || CloudflareTeamViewModel.shared.myTeam != nil {
                 Divider().background(Color.white.opacity(0.1))
                 NavigationLink(destination: CloudflareTeamListView()) {
                     HStack {
@@ -427,17 +381,17 @@ struct SubscriptionView: View {
             }
 
             SectionLabel(text: "個人アスリート向け".localized)
-            PlanCard(plan: .free, currentPlan: subManager.currentPlan)
-            PlanCard(plan: .pro,  currentPlan: subManager.currentPlan)
+            PlanCard(plan: .free, currentPlan: subManager.ownPlan)
+            PlanCard(plan: .pro,  currentPlan: subManager.ownPlan)
 
             SectionLabel(text: "コーチ・マネージャー向け".localized)
                 .padding(.top, 8)
-            PlanCard(plan: .manager, currentPlan: subManager.currentPlan)
+            PlanCard(plan: .manager, currentPlan: subManager.ownPlan)
 
             SectionLabel(text: "部活・チーム・顧問向け".localized)
                 .padding(.top, 8)
-            PlanCard(plan: .team, currentPlan: subManager.currentPlan)
-            PlanCard(plan: .max,  currentPlan: subManager.currentPlan)
+            PlanCard(plan: .team, currentPlan: subManager.ownPlan)
+            PlanCard(plan: .max,  currentPlan: subManager.ownPlan)
         }
     }
 
@@ -548,8 +502,10 @@ struct SubscriptionView: View {
             await MainActor.run {
                 isRestoring = false
                 if success {
-                    if subManager.currentPlan != .free {
-                        restoreAlertMessage = "購入情報を復元しました。現在のプラン: \(subManager.currentPlan.displayName)".localized
+                    if subManager.ownPlan != .free {
+                        restoreAlertMessage = LocalizationManager.shared.language == .japanese
+                            ? "購入情報を復元しました。現在のプラン: \(subManager.ownPlan.displayName)"
+                            : "Purchases restored. Current plan: \(subManager.ownPlan.displayName)"
                     } else {
                         restoreAlertMessage = "復元できる有効な購入情報が見つかりませんでした。".localized
                     }
@@ -582,11 +538,12 @@ private struct SectionLabel: View {
 private struct PlanCard: View {
     let plan: SubscriptionPlan
     let currentPlan: SubscriptionPlan
+    @ObservedObject private var subManager = SubscriptionManager.shared
     var isSelected: Bool { currentPlan == plan }
     
     private var priceDisplay: String {
         if let productId = plan.productId,
-           let product = SubscriptionManager.shared.products.first(where: { $0.id == productId }) {
+           let product = subManager.products.first(where: { $0.id == productId }) {
             return "\(product.displayPrice) / 月"
         }
         return plan.priceString.localized
@@ -633,8 +590,8 @@ private struct PlanCard: View {
                             .font(.caption2)
                             .fontWeight(.bold)
                             .foregroundColor(.green)
-                    } else if plan != .free {
-                        Text("初月無料".localized)
+                    } else if plan != .free, let trialText = subManager.introOfferPeriodText(for: plan) {
+                        Text(trialText)
                             .font(.system(size: 10, weight: .medium))
                             .foregroundColor(.green)
                     } else {
@@ -671,7 +628,7 @@ struct SubscriptionDetailView: View {
     @State private var showingAuthError = false
     @State private var authErrorMessage = ""
 
-    var isSelected: Bool { subManager.currentPlan == plan }
+    var isSelected: Bool { subManager.ownPlan == plan }
 
     /// StoreKit から取得した Product（あれば）
     private var storeProduct: Product? {
@@ -777,8 +734,10 @@ struct SubscriptionDetailView: View {
                 Divider().background(Color.white.opacity(0.08))
                 infoRow(label: "期間", value: plan.periodString)
                 if plan != .free {
-                    Divider().background(Color.white.opacity(0.08))
-                    infoRow(label: "無料トライアル", value: "初回1ヶ月無料", valueColor: .green)
+                    if let trialText = subManager.introOfferPeriodText(for: plan) {
+                        Divider().background(Color.white.opacity(0.08))
+                        infoRow(label: "無料トライアル", value: trialText, valueColor: .green)
+                    }
                     Divider().background(Color.white.opacity(0.08))
                     // 商品取得中・取得済みで表示を変える
                     if subManager.isLoadingProducts {
@@ -855,8 +814,6 @@ struct SubscriptionDetailView: View {
             return "高校部活やサークル向け。最大30名の部員を一元管理し、マネージャープランを他1名に共有してチーム運営を円滑にします。".localized
         case .max:
             return "顧問・監督・強豪校向け最上位プラン。最大100名の部員管理、複数指導者体制（管理3名/共有3名）、レースビュー、CSV出力など高度な指導・選考をフルサポートします。".localized
-        case .organization:
-            return "最大5人に「RowPilot Manager」を共有でき、最大7人の管理者として指定、最大200人をメンバーとして追加できます。".localized
         }
     }
 
@@ -953,11 +910,15 @@ struct SubscriptionDetailView: View {
                             .disabled(subManager.isPurchasing)
                             .id("purchase_button_\(plan.rawValue)")
 
-                            Text("初回1ヶ月は無料です。トライアル終了の24時間前までにキャンセルすれば請求は発生しません。".localized)
-                                .font(.caption2)
-                                .foregroundColor(.white.opacity(0.5))
-                                .multilineTextAlignment(.center)
-                                .padding(.horizontal, 8)
+                            if let trialText = subManager.introOfferPeriodText(for: plan) {
+                                Text(LocalizationManager.shared.language == .japanese
+                                     ? "\(trialText)です。トライアル終了の24時間前までにキャンセルすれば請求は発生しません。"
+                                     : "\(trialText). Cancel at least 24 hours before the trial ends to avoid being charged.")
+                                    .font(.caption2)
+                                    .foregroundColor(.white.opacity(0.5))
+                                    .multilineTextAlignment(.center)
+                                    .padding(.horizontal, 8)
+                            }
                         }
 
                     } else if subManager.productsLoadError != nil {

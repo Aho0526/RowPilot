@@ -73,6 +73,7 @@ class CSAFECommandQueue {
         let peripheral: CBPeripheral
         private weak var manager: CSAFECommandQueue?
         private var isBusy: Bool = false
+        private var isRemoved: Bool = false
         private var waiters: [CheckedContinuation<Void, Never>] = []
         
         init(peripheral: CBPeripheral, manager: CSAFECommandQueue) {
@@ -80,14 +81,20 @@ class CSAFECommandQueue {
             self.manager = manager
         }
         
-        func acquire() async {
+        func acquire() async -> Bool {
+            if isRemoved { return false }
             if !isBusy {
                 isBusy = true
-                return
+                return true
             }
             await withCheckedContinuation { continuation in
-                waiters.append(continuation)
+                if isRemoved {
+                    continuation.resume()
+                } else {
+                    waiters.append(continuation)
+                }
             }
+            return !isRemoved
         }
         
         func release() {
@@ -98,13 +105,24 @@ class CSAFECommandQueue {
                 isBusy = false
             }
         }
+
+        func cancelAllWaiters() {
+            isRemoved = true
+            let pending = waiters
+            waiters.removeAll()
+            isBusy = false
+            for waiter in pending {
+                waiter.resume()
+            }
+        }
         
         func enqueue(command: Command) async {
             guard let manager = manager else { return }
             
-            // Degraded状態のデバイスには重いコマンドを送らない（必要に応じて軽量Pingだけ許可する）
+            // Degraded状態のデバイスでも終了リセットやステータス確認は許可する (M-8)
             if manager.getHealthState(for: peripheral.identifier) == .degraded {
-                if command.label != "POLL_STATUS" {
+                let isAllowedOnDegraded = (command.label == "POLL_STATUS" || command.label.hasPrefix("TERMINATE"))
+                if !isAllowedOnDegraded {
                     print("CSAFEQueue: ⚠️ Skipping \(peripheral.name ?? "?") [\(command.label)] because state is Degraded.")
                     return
                 }
@@ -122,6 +140,12 @@ class CSAFECommandQueue {
     }
     
     private var deviceQueues: [UUID: DeviceQueue] = [:]
+
+    private final class PendingWriteState: @unchecked Sendable {
+        let lock = NSLock()
+        var isCancelled = false
+        var didRegister = false
+    }
     
     /// デバイスの状態を取得
     func getHealthState(for uuid: UUID) -> DeviceState {
@@ -149,9 +173,12 @@ class CSAFECommandQueue {
         lock.lock()
         let pending = continuations.removeValue(forKey: uuid)
         deviceStates.removeValue(forKey: uuid)
-        deviceQueues.removeValue(forKey: uuid)
+        let queue = deviceQueues.removeValue(forKey: uuid)
         lock.unlock()
         pending?.resume(throwing: CancellationError())
+        if let queue {
+            Task { await queue.cancelAllWaiters() }
+        }
     }
     
     private func saveContinuation(_ continuation: CheckedContinuation<Void, Error>, for uuid: UUID) {
@@ -177,7 +204,9 @@ class CSAFECommandQueue {
         let deviceQueue = getQueue(for: command.peripheral)
         
         // 同一デバイスへの並行書き込みによるContinuation上書きを防止
-        await deviceQueue.acquire()
+        guard await deviceQueue.acquire() else {
+            throw CancellationError()
+        }
         defer { Task { await deviceQueue.release() } }
         
         try Task.checkCancellation()
@@ -193,13 +222,22 @@ class CSAFECommandQueue {
             
             // Task 1: 実際のBLE Write待機
             group.addTask {
+                let writeState = PendingWriteState()
                 try await withTaskCancellationHandler {
                     try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                        if Task.isCancelled {
+                        writeState.lock.lock()
+                        if writeState.isCancelled || Task.isCancelled {
+                            writeState.lock.unlock()
                             continuation.resume(throwing: CancellationError())
                             return
                         }
-                        self.saveContinuation(continuation, for: peripheralID)
+                        self.lock.lock()
+                        let existing = self.continuations.removeValue(forKey: peripheralID)
+                        self.continuations[peripheralID] = continuation
+                        self.lock.unlock()
+                        writeState.didRegister = true
+                        writeState.lock.unlock()
+                        existing?.resume(throwing: CancellationError())
                         
                         if command.label != "POLL_STATUS" {
                             let hex = command.frame.map { String(format: "%02X", $0) }.joined(separator: " ")
@@ -209,10 +247,16 @@ class CSAFECommandQueue {
                         command.peripheral.writeValue(command.frame, for: command.characteristic, type: .withResponse)
                     }
                 } onCancel: {
-                    self.lock.lock()
-                    let pending = self.continuations.removeValue(forKey: peripheralID)
-                    self.lock.unlock()
-                    pending?.resume(throwing: CancellationError())
+                    writeState.lock.lock()
+                    writeState.isCancelled = true
+                    let wasRegistered = writeState.didRegister
+                    writeState.lock.unlock()
+                    if wasRegistered {
+                        self.lock.lock()
+                        let pending = self.continuations.removeValue(forKey: peripheralID)
+                        self.lock.unlock()
+                        pending?.resume(throwing: CancellationError())
+                    }
                 }
             }
             
@@ -245,6 +289,7 @@ class CSAFECommandQueue {
         
         // Continuationのクリーンアップ（成功時も念のため）
         cleanupContinuation(for: peripheralID)
+        setHealthState(for: peripheralID, state: .healthy)
         
         // Concept2仕様準拠: Minimum Inter-frame Gap = 50ms
         try? await Task.sleep(nanoseconds: interFrameGapNanoseconds)
@@ -299,12 +344,16 @@ class CSAFECommandQueue {
     func cancelAll() {
         lock.lock()
         let pendingList = Array(continuations.values)
+        let queues = Array(deviceQueues.values)
         continuations.removeAll()
         deviceStates.removeAll()
         deviceQueues.removeAll()
         lock.unlock()
         for cont in pendingList {
             cont.resume(throwing: CancellationError())
+        }
+        for q in queues {
+            Task { await q.cancelAllWaiters() }
         }
         print("CSAFEQueue: ⚠️ All pending commands cancelled")
     }

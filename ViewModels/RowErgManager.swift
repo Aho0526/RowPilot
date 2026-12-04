@@ -15,6 +15,8 @@ class RowErgManager: NSObject, ObservableObject {
     private let C2_CHAR_CONTROL_POINT = CBUUID(string: "CE060021-43E5-11E4-916C-0800200C9A66")
     private let C2_CHAR_DATA_POINT = CBUUID(string: "CE060022-43E5-11E4-916C-0800200C9A66")
     private let C2_DEVICE_CONTROL_SERVICE = CBUUID(string: "CE060020-43E5-11E4-916C-0800200C9A66")
+    private let HR_SERVICE_UUID = CBUUID(string: "180D")
+    private let HR_CHAR_MEASUREMENT = CBUUID(string: "2A37")
     
     // CoreBluetooth
     private var centralManager: CBCentralManager!
@@ -24,6 +26,11 @@ class RowErgManager: NSObject, ObservableObject {
     private var isWaitingForCsafeResponse: Bool = false
     private var csafeCompletion: (() -> Void)?
     private var csafeSequenceNumber: UInt8 = 0
+    private var isTransmittingCSAFE: Bool = false
+    private var pendingCSAFEQueue: [(payload: Data, completion: (() -> Void)?)] = []
+    private var pm5HeartRate: Int = 0
+    private var lastPM5HeartRateAt: Date? = nil
+    private var hrCancellables = Set<AnyCancellable>()
     
     // Characteristic readiness flags
     private var isControlPointReady: Bool = false
@@ -76,13 +83,14 @@ class RowErgManager: NSObject, ObservableObject {
     @Published var completedIntervalCount: Int = 0
     private var accumulatedWorkTime: Double = 0.0
     private var accumulatedWorkDistance: Double = 0.0
-    private var currentIntervalWorkTime: Double = 0.0
-    private var currentIntervalWorkDistance: Double = 0.0
-    private var isInWorkInterval: Bool = false
+    @Published private(set) var currentIntervalWorkTime: Double = 0.0
+    @Published private(set) var currentIntervalWorkDistance: Double = 0.0
+    @Published private(set) var isInWorkInterval: Bool = false
+    private var awaitingResetUntilDeadline: Date? = nil
     private var lastRecordedTimeOffset: Double = -1.0
     private var lastRecordedDistance: Double = -1.0
     private var lastActiveStrokeAt: Date? = nil
-    private static let inactiveOrRestWorkoutStates: Set<UInt8> = [0, 2, 3, 8, 9, 10, 11, 12, 13]
+    private static let inactiveOrRestWorkoutStates: Set<UInt8> = [0, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13]
     
     var isIntervalWorkout: Bool {
         targetRestSeconds != nil
@@ -98,6 +106,9 @@ class RowErgManager: NSObject, ObservableObject {
     
     /// ワークアウトが終了したかどうかを判定
     var isWorkoutFinished: Bool {
+        if isIntervalWorkout {
+            return currentMachineState == .finished || [10, 11, 12].contains(currentWorkoutState)
+        }
         if let targetDist = targetDistance {
             return distance >= targetDist
         } else if let targetT = targetTime {
@@ -160,6 +171,30 @@ class RowErgManager: NSObject, ObservableObject {
     override init() {
         super.init()
         centralManager = CBCentralManager(delegate: self, queue: nil)
+        HeartRateSensorManager.shared.$heartRate
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.refreshEffectiveHeartRate()
+            }
+            .store(in: &hrCancellables)
+    }
+
+    deinit {
+        dataRecordingTimer?.invalidate()
+        cooldownTimer?.invalidate()
+        hrCancellables.removeAll()
+    }
+
+    private func refreshEffectiveHeartRate() {
+        if let lastAt = lastPM5HeartRateAt, Date().timeIntervalSince(lastAt) > 8.0 {
+            pm5HeartRate = 0
+        }
+        let externalHR = HeartRateSensorManager.shared.heartRate
+        let validExternalHR = (1..<255).contains(externalHR) ? externalHR : 0
+        let resolved = pm5HeartRate > 0 ? pm5HeartRate : validExternalHR
+        if self.heartRate != resolved {
+            self.heartRate = resolved
+        }
     }
     
     // MARK: - NFC Methods
@@ -169,6 +204,8 @@ class RowErgManager: NSObject, ObservableObject {
             return
         }
         print("RowErgManager: Start NFC Scan")
+        isNFCConnecting = false
+        targetPeripheralName = nil
         nfcSession = NFCNDEFReaderSession(delegate: self, queue: nil, invalidateAfterFirstRead: true)
         nfcSession?.alertMessage = "PM5モニターの上部にあるNFCタグにiPhoneを近づけてください。"
         nfcSession?.begin()
@@ -191,8 +228,12 @@ class RowErgManager: NSObject, ObservableObject {
         }
     }
     
-    func connect(_ peripheral: CBPeripheral) {
+    func connect(_ peripheral: CBPeripheral, viaNFC: Bool = false) {
         stopScanning()
+        if !viaNFC {
+            isNFCConnecting = false
+            targetPeripheralName = nil
+        }
         connectedPeripheral = peripheral
         peripheral.delegate = self
         connectionState = .connecting
@@ -200,6 +241,8 @@ class RowErgManager: NSObject, ObservableObject {
     }
     
     func disconnect() {
+        isNFCConnecting = false
+        targetPeripheralName = nil
         if let peripheral = connectedPeripheral {
             centralManager.cancelPeripheralConnection(peripheral)
         }
@@ -356,6 +399,18 @@ class RowErgManager: NSObject, ObservableObject {
     
     /// Chunk and send a CSAFE payload in 20-byte BLE-compliant frames
     func sendCSAFEChunked(payload: Data, completion: (() -> Void)? = nil) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            if self.isTransmittingCSAFE {
+                self.pendingCSAFEQueue.append((payload: payload, completion: completion))
+                return
+            }
+            self.startSendingCSAFEPayload(payload, completion: completion)
+        }
+    }
+
+    private func startSendingCSAFEPayload(_ payload: Data, completion: (() -> Void)?) {
+        self.isTransmittingCSAFE = true
         let frame: Data
         if let first = payload.first, (first == 0xF1 || first == 0xF0), payload.last == 0xF2 {
             frame = payload
@@ -390,7 +445,12 @@ class RowErgManager: NSObject, ObservableObject {
         guard index < chunks.count else {
             print("RowErgManager: [CSAFE] All chunks sent.")
             isResearchWriteBusy = false
+            isTransmittingCSAFE = false
             completion?()
+            if !pendingCSAFEQueue.isEmpty {
+                let next = pendingCSAFEQueue.removeFirst()
+                startSendingCSAFEPayload(next.payload, completion: next.completion)
+            }
             return
         }
         
@@ -398,6 +458,8 @@ class RowErgManager: NSObject, ObservableObject {
               let char = controlCharacteristic else {
             print("RowErgManager: [CSAFE] Abort - BLE not ready")
             isResearchWriteBusy = false
+            isTransmittingCSAFE = false
+            pendingCSAFEQueue.removeAll()
             return
         }
         
@@ -601,6 +663,18 @@ class RowErgManager: NSObject, ObservableObject {
             parseStrokeData0x36(rawValue)
         } else if characteristic.uuid == C2_CHAR_FORCE_CURVE {
             parseForceCurve(rawValue)
+        } else if characteristic.uuid == HR_CHAR_MEASUREMENT {
+            parseHeartRate0x2A37(rawValue)
+        }
+    }
+
+    private func parseHeartRate0x2A37(_ data: Data) {
+        guard let bpm = HeartRateSensorManager.parseHeartRateMeasurement(data) else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.pm5HeartRate = bpm
+            self.lastPM5HeartRateAt = Date()
+            self.refreshEffectiveHeartRate()
         }
     }
     
@@ -854,6 +928,9 @@ class RowErgManager: NSObject, ObservableObject {
         self.lastStrokeCount = -1
         self.currentWorkoutState = 0
         self.currentIntervalType = 255
+        if self.currentMachineState == .finished || self.currentMachineState == .pause {
+            self.currentMachineState = .ready
+        }
         self.isIntervalRest = false
         self.completedIntervalCount = 0
         self.accumulatedWorkTime = 0.0
@@ -861,6 +938,7 @@ class RowErgManager: NSObject, ObservableObject {
         self.currentIntervalWorkTime = 0.0
         self.currentIntervalWorkDistance = 0.0
         self.isInWorkInterval = false
+        self.awaitingResetUntilDeadline = Date().addingTimeInterval(2.5)
         self.lastRecordedTimeOffset = -1.0
         self.lastRecordedDistance = -1.0
         self.lastActiveStrokeAt = nil
@@ -1002,18 +1080,9 @@ class RowErgManager: NSObject, ObservableObject {
             appendUInt32(UInt32(cals))
         }
         
-        // 3. CSAFE_PM_SET_SPLITDURATION (0x05)
-        // Calories Interval does not use Split Duration per spec
-        if let dist = distanceMeters {
-            payload.append(contentsOf: [0x05, 0x05, 0x80])
-            appendUInt32(UInt32(dist))
-        } else if let time = timeSeconds {
-            payload.append(contentsOf: [0x05, 0x05, 0x00])
-            appendUInt32(UInt32(time * 100))
-        }
-        
-        // 4. CSAFE_PM_SET_RESTDURATION (0x04)
+        // 3. CSAFE_PM_SET_RESTDURATION (0x04)
         // [04, 02, B0, B1] (UInt16 seconds)
+        // ※ Concept2 CSAFE仕様により、固定インターバル(0x07/0x06/0x0C)設定では 0x05 (SPLITDURATION) を送信しない
         payload.append(0x04)
         payload.append(0x02)
         let rVal = UInt16(min(restSeconds, 595))
@@ -1301,13 +1370,15 @@ class RowErgManager: NSObject, ObservableObject {
             
             self.lastRecordedTimeOffset = self.elapsedTime
             self.lastRecordedDistance = self.distance
+            self.refreshEffectiveHeartRate()
             
             let point = WorkoutDataPoint(
                 timeOffset: self.elapsedTime,
                 pace: self.pace500m,
                 spm: self.strokeRate,
                 power: self.power,
-                distance: self.distance
+                distance: self.distance,
+                heartRate: self.heartRate > 0 ? self.heartRate : nil
             )
             self.workoutDataPoints.append(point)
         }
@@ -1378,8 +1449,15 @@ class RowErgManager: NSObject, ObservableObject {
 // MARK: - NFCNDEFReaderSessionDelegate
 extension RowErgManager: NFCNDEFReaderSessionDelegate {
     func readerSession(_ session: NFCNDEFReaderSession, didInvalidateWithError error: Error) {
+        if let nfcError = error as? NFCReaderError, nfcError.code == .readerSessionInvalidationErrorFirstNDEFTagRead {
+            return
+        }
         if let nfcError = error as? NFCReaderError, nfcError.code != .readerSessionInvalidationErrorUserCanceled {
-             print("RowErgManager: NFC Session Invalidated -> \(error.localizedDescription)")
+            print("RowErgManager: NFC Session Invalidated -> \(error.localizedDescription)")
+        }
+        DispatchQueue.main.async {
+            self.isNFCConnecting = false
+            self.targetPeripheralName = nil
         }
     }
     
@@ -1470,14 +1548,16 @@ extension RowErgManager: NFCNDEFReaderSessionDelegate {
             session.alertMessage = "PM5を検出しました。\n接続を開始します..."
             print("RowErgManager: NFC Matched Serial -> \(serial)")
             DispatchQueue.main.async {
+                if let existing = self.discoveredDevices.first(where: { ($0.name ?? "").localizedCaseInsensitiveContains(serial) }) {
+                    self.targetPeripheralName = nil
+                    self.isNFCConnecting = true
+                    self.connect(existing, viaNFC: true)
+                    return
+                }
                 self.targetPeripheralName = serial
                 self.isNFCConnecting = true
                 if !self.isScanning {
                     self.startScanning()
-                } else {
-                    if let existing = self.discoveredDevices.first(where: { ($0.name ?? "").localizedCaseInsensitiveContains(serial) }) {
-                        self.connect(existing)
-                    }
                 }
             }
         } else {
@@ -1503,12 +1583,11 @@ extension RowErgManager: CBCentralManagerDelegate {
             if !discoveredDevices.contains(where: { $0.identifier == peripheral.identifier }) {
                 print("RowErgManager: Discovered -> \(name)")
                 discoveredDevices.append(peripheral)
-                
-                if let target = targetPeripheralName, name.localizedCaseInsensitiveContains(target) {
-                    print("RowErgManager: Target Matched via NFC! Connecting...")
-                    connect(peripheral)
-                    targetPeripheralName = nil
-                }
+            }
+            if let target = targetPeripheralName, name.localizedCaseInsensitiveContains(target) {
+                print("RowErgManager: Target Matched via NFC! Connecting...")
+                targetPeripheralName = nil
+                connect(peripheral)
             }
         }
     }
@@ -1530,8 +1609,8 @@ extension RowErgManager: CBCentralManagerDelegate {
         csafeSequenceNumber = 0
         
         peripheral.delegate = self
-        // Device Control (0020) と RowErg (0030) の両方のサービスを探す
-        peripheral.discoverServices([C2_SERVICE_UUID, C2_DEVICE_CONTROL_SERVICE])
+        // Device Control (0020), RowErg (0030), HeartRate (180D) を探索
+        peripheral.discoverServices([C2_SERVICE_UUID, C2_DEVICE_CONTROL_SERVICE, HR_SERVICE_UUID])
     }
     
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
@@ -1548,6 +1627,11 @@ extension RowErgManager: CBCentralManagerDelegate {
         strokeRate = 0
         pace500m = 0.0
         power = 0
+        pm5HeartRate = 0
+        lastPM5HeartRateAt = nil
+        refreshEffectiveHeartRate()
+        isTransmittingCSAFE = false
+        pendingCSAFEQueue.removeAll()
         isNFCConnecting = false
         // Internal tracking cleanup
         lastStrokeCount = -1
@@ -1567,6 +1651,8 @@ extension RowErgManager: CBPeripheralDelegate {
             } else if service.uuid == C2_DEVICE_CONTROL_SERVICE {
                 // Device Control Service から Control Point, Data Point を探す
                 peripheral.discoverCharacteristics([C2_CHAR_CONTROL_POINT, C2_CHAR_DATA_POINT], for: service)
+            } else if service.uuid == HR_SERVICE_UUID {
+                peripheral.discoverCharacteristics([HR_CHAR_MEASUREMENT], for: service)
             }
         }
     }
@@ -1584,7 +1670,8 @@ extension RowErgManager: CBPeripheralDelegate {
                characteristic.uuid == C2_CHAR_STROKE_DATA ||
                characteristic.uuid == C2_CHAR_ADDITIONAL_STROKE_DATA_0x36 ||
                characteristic.uuid == C2_CHAR_FORCE_CURVE ||
-               characteristic.uuid == C2_CHAR_DATA_POINT {
+               characteristic.uuid == C2_CHAR_DATA_POINT ||
+               characteristic.uuid == HR_CHAR_MEASUREMENT {
                 print("RowErgManager: Subscribing to Notify for \(characteristic.uuid)")
                 peripheral.setNotifyValue(true, for: characteristic)
             }
@@ -1672,10 +1759,23 @@ extension RowErgManager: CBPeripheralDelegate {
                 if let ws = workoutStateByte { self.currentWorkoutState = ws }
                 
                 let ws = workoutStateByte ?? self.currentWorkoutState
-                let isWorkState = [1, 4, 5, 6, 7].contains(ws)
-                let isRestState = [3, 8, 9].contains(ws)
+                let isWorkState = [1, 4, 5].contains(ws)
+                let isRestState = [3, 6, 7, 8, 9].contains(ws)
                 let isEndState = [10, 11, 12].contains(ws)
                 let isInterval = self.isIntervalWorkout
+
+                // リセット/新規設定送信直後に旧ワークアウトの 0x0031 通知が遅延到着してもメトリクスを再汚染させない
+                if let deadline = self.awaitingResetUntilDeadline {
+                    if Date() < deadline {
+                        if !isWorkState && !isRestState && !isEndState && timeSec == 0 && distMeters == 0 {
+                            self.awaitingResetUntilDeadline = nil
+                        } else {
+                            return
+                        }
+                    } else {
+                        self.awaitingResetUntilDeadline = nil
+                    }
+                }
                 
                 if isWorkState {
                     self.isIntervalRest = false
@@ -1701,7 +1801,7 @@ extension RowErgManager: CBPeripheralDelegate {
                     
                     let now = Date()
                     let commStart = self.communicationStartTime ?? now
-                    if now.timeIntervalSince(commStart) >= 2.0 && (timeSec > 0 || distMeters > 0) {
+                    if now.timeIntervalSince(commStart) >= 2.0 {
                         if self.currentMachineState != .rowing {
                             self.currentMachineState = .rowing
                         }
@@ -1709,8 +1809,11 @@ extension RowErgManager: CBPeripheralDelegate {
                 } else if isRestState {
                     self.isIntervalRest = true
                     if self.isInWorkInterval {
-                        self.accumulatedWorkTime += self.currentIntervalWorkTime
-                        self.accumulatedWorkDistance += self.currentIntervalWorkDistance
+                        let isTransitionToRest = (ws == 8 || ws == 9)
+                        let finalWorkTime = isTransitionToRest ? max(self.currentIntervalWorkTime, timeSec) : self.currentIntervalWorkTime
+                        let finalWorkDist = isTransitionToRest ? max(self.currentIntervalWorkDistance, distMeters) : self.currentIntervalWorkDistance
+                        self.accumulatedWorkTime += finalWorkTime
+                        self.accumulatedWorkDistance += finalWorkDist
                         self.currentIntervalWorkTime = 0
                         self.currentIntervalWorkDistance = 0
                         self.isInWorkInterval = false
@@ -1737,6 +1840,7 @@ extension RowErgManager: CBPeripheralDelegate {
                             self.accumulatedWorkDistance += finalWorkDist
                             self.elapsedTime = self.accumulatedWorkTime
                             self.distance = self.accumulatedWorkDistance
+                            self.completedIntervalCount += 1
                         } else {
                             self.elapsedTime = max(self.elapsedTime, timeSec)
                             self.distance = max(self.distance, distMeters)
@@ -1744,7 +1848,6 @@ extension RowErgManager: CBPeripheralDelegate {
                         self.currentIntervalWorkTime = 0
                         self.currentIntervalWorkDistance = 0
                         self.isInWorkInterval = false
-                        self.completedIntervalCount += 1
                         self.appendBoundaryDataPointIfNeeded()
                     }
                     self.strokeRate = 0
@@ -1754,7 +1857,16 @@ extension RowErgManager: CBPeripheralDelegate {
                     }
                 } else {
                     self.isIntervalRest = false
-                    if data.count < 9 {
+                    if timeSec == 0 && distMeters == 0 {
+                        self.elapsedTime = 0
+                        self.distance = 0
+                        self.currentIntervalWorkTime = 0
+                        self.currentIntervalWorkDistance = 0
+                        self.accumulatedWorkTime = 0
+                        self.accumulatedWorkDistance = 0
+                        self.completedIntervalCount = 0
+                        self.isInWorkInterval = false
+                    } else if !isInterval {
                         self.elapsedTime = timeSec
                         self.distance = distMeters
                     }
@@ -1783,20 +1895,21 @@ extension RowErgManager: CBPeripheralDelegate {
         guard elapsedTime > lastRecordedTimeOffset || distance > lastRecordedDistance else { return }
         lastRecordedTimeOffset = elapsedTime
         lastRecordedDistance = distance
+        refreshEffectiveHeartRate()
         workoutDataPoints.append(
             WorkoutDataPoint(
                 timeOffset: elapsedTime,
                 pace: pace500m,
                 spm: strokeRate,
                 power: power,
-                distance: distance
+                distance: distance,
+                heartRate: heartRate > 0 ? heartRate : nil
             )
         )
     }
 
     private func parseRowingStatus0x32(_ data: Data) {
-        // SPM from byte 5, Pace from byte[7-8]
-        // User formula for Pace: ((Byte 8 * 256) + Byte 7) / 100
+        // SPM from byte 5, HR from byte 6 (255 = invalid per Concept2 Table 14), Pace from byte[7-8]
         guard data.count >= 9 else { return }
         let rate = Int(data[5])
         let hr = Int(data[6])
@@ -1804,10 +1917,17 @@ extension RowErgManager: CBPeripheralDelegate {
         let paceSec = Double(paceRaw) / 100.0
         
         DispatchQueue.main.async {
-            self.heartRate = hr
+            if hr >= 1 && hr < 255 {
+                self.pm5HeartRate = hr
+                self.lastPM5HeartRateAt = Date()
+            } else if self.lastPM5HeartRateAt == nil || Date().timeIntervalSince(self.lastPM5HeartRateAt!) > 6.0 {
+                self.pm5HeartRate = 0
+            }
+            self.refreshEffectiveHeartRate()
+
+            let isWorkState = [1, 4, 5].contains(self.currentWorkoutState)
             let isInactive = Self.inactiveOrRestWorkoutStates.contains(self.currentWorkoutState)
-                || self.currentMachineState == .pause
-                || self.currentMachineState == .finished
+                || (!isWorkState && (self.currentMachineState == .pause || self.currentMachineState == .finished))
             
             if isInactive {
                 self.strokeRate = 0
@@ -1863,15 +1983,22 @@ extension RowErgManager: CBPeripheralDelegate {
             let watts = Int(wattsRaw)
             
             DispatchQueue.main.async {
+                let isWorkState = [1, 4, 5].contains(self.currentWorkoutState)
                 let isInactive = Self.inactiveOrRestWorkoutStates.contains(self.currentWorkoutState)
-                    || self.currentMachineState == .pause
-                    || self.currentMachineState == .finished
+                    || (!isWorkState && (self.currentMachineState == .pause || self.currentMachineState == .finished))
                 if isInactive {
                     self.power = 0
                 } else {
                     self.power = watts
                     if watts > 0 {
                         self.lastActiveStrokeAt = Date()
+                        if self.currentMachineState != .rowing {
+                            let now = Date()
+                            let commStart = self.communicationStartTime ?? now
+                            if now.timeIntervalSince(commStart) >= 2.0 {
+                                self.currentMachineState = .rowing
+                            }
+                        }
                     }
                 }
             }

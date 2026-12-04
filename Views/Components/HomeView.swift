@@ -53,7 +53,7 @@ struct HomeView: View {
     var body: some View {
         // 依存関係を明示することで、レコードの追加・削除（インポート含む）時に確実にUIを再描画する
         let _ = recordManager.records
-        let monthRecords = recordManager.records(for: selectedMonth, filter: selectedFilter)
+        let monthRecords = recordManager.records(for: Date(), filter: selectedFilter)
         let monthStats = recordManager.stats(for: monthRecords)
         
         NavigationStack {

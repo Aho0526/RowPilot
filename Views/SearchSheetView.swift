@@ -456,6 +456,23 @@ struct SearchSheetView: View {
         if let customName = record.pm5CustomName, customName.lowercased().contains(query) {
             return true
         }
+        if let serial = record.pm5SerialNumber, serial.lowercased().contains(query) {
+            return true
+        }
+        if let crew = record.crewInfo {
+            if crew.boatType.rawValue.lowercased().contains(query) || crew.boatType.displayName.lowercased().contains(query) {
+                return true
+            }
+            if crew.members.contains(where: { $0.lowercased().contains(query) }) {
+                return true
+            }
+        }
+        if let station = record.tide?.stationName, station.lowercased().contains(query) {
+            return true
+        }
+        if record.formattedDate.lowercased().contains(query) {
+            return true
+        }
         return false
     }
     

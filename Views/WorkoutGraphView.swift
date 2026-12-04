@@ -10,7 +10,27 @@ struct WorkoutGraphView: View {
         case pace = "Pace"
         case spm = "SPM"
         case power = "Power"
+        case heartRate = "Heart Rate"
         var id: String { self.rawValue }
+    }
+
+    private var availableMetrics: [MetricType] {
+        var metrics: [MetricType] = [.pace, .spm]
+        if dataPoints.contains(where: { $0.power > 0 }) {
+            metrics.append(.power)
+        }
+        if dataPoints.contains(where: { ($0.heartRate ?? 0) > 0 }) {
+            metrics.append(.heartRate)
+        }
+        return metrics
+    }
+
+    private var filteredPoints: [WorkoutDataPoint] {
+        dataPoints.filter { valueForMetric(point: $0) > 0 }
+    }
+
+    private var baselineYValue: Double {
+        selectedMetric == .pace ? paceYDomain.lowerBound : nonPaceYDomain.lowerBound
     }
     
     var body: some View {
@@ -19,14 +39,14 @@ struct WorkoutGraphView: View {
             
             VStack(spacing: 20) {
                 Picker("Metric", selection: $selectedMetric) {
-                    ForEach(MetricType.allCases) { metric in
+                    ForEach(availableMetrics) { metric in
                         Text(metric.rawValue.localized).tag(metric)
                     }
                 }
                 .pickerStyle(.segmented)
                 .padding()
                 
-                if dataPoints.isEmpty {
+                if filteredPoints.isEmpty {
                     Spacer()
                     Text("No detailed data available".localized)
                         .foregroundColor(Theme.textSecondary)
@@ -54,7 +74,7 @@ struct WorkoutGraphView: View {
     
     private var baseChart: some View {
         Chart {
-            ForEach(dataPoints) { point in
+            ForEach(filteredPoints) { point in
                 LineMark(
                     x: .value("Time", point.timeOffset),
                     y: .value("Value", chartYValue(for: point))
@@ -64,7 +84,8 @@ struct WorkoutGraphView: View {
                 
                 AreaMark(
                     x: .value("Time", point.timeOffset),
-                    y: .value("Value", chartYValue(for: point))
+                    yStart: .value("Baseline", baselineYValue),
+                    yEnd: .value("Value", chartYValue(for: point))
                 )
                 .foregroundStyle(
                     LinearGradient(
@@ -132,13 +153,13 @@ struct WorkoutGraphView: View {
         return -(maxVal + 10) ... -(minVal - 10)
     }
     
-    // SPM/Power用Yドメイン: min-10 ... max+10
+    // SPM/Power/HR用Yドメイン: min-10 ... max+10
     private var nonPaceYDomain: ClosedRange<Double> {
         let valid = dataPoints.map { valueForMetric(point: $0) }.filter { $0 > 0 }
         guard let minVal = valid.min(), let maxVal = valid.max() else {
             return 0.0 ... 100.0
         }
-        return (minVal - 10) ... (maxVal + 10)
+        return max(0.0, minVal - 10) ... (maxVal + 10)
     }
     
     private var currentAverage: Double {
@@ -157,6 +178,7 @@ struct WorkoutGraphView: View {
         case .pace: return point.pace
         case .spm: return Double(point.spm)
         case .power: return Double(point.power)
+        case .heartRate: return Double(point.heartRate ?? 0)
         }
     }
     
@@ -165,6 +187,7 @@ struct WorkoutGraphView: View {
         case .pace: return formatPace(value)
         case .spm: return "\(Int(value)) SPM"
         case .power: return "\(Int(value)) W"
+        case .heartRate: return "\(Int(value)) bpm"
         }
     }
     
@@ -173,6 +196,7 @@ struct WorkoutGraphView: View {
         case .pace: return Theme.secondaryAccent
         case .spm: return Theme.accent
         case .power: return .orange
+        case .heartRate: return .pink
         }
     }
     

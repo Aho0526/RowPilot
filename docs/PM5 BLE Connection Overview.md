@@ -11,7 +11,7 @@ This document describes the connection model, supported features, and data acqui
 RowPilot is designed for multi-boat environments such as crew training sessions.
 Multiple PM5 monitors can be connected and controlled simultaneously, with each unit managed as an independent state machine.
 
-- **Max Connections**: Limited by iOS CoreBluetooth constraints (typically up to 8 peripherals)
+- **Max Connections**: Enforced per subscription plan (`Free`: 1, `Pro`: 4, `Manager` / `Team` / `MAX`: up to 10 peripherals), subject to iOS CoreBluetooth stability constraints
 - **Parallelism**: Commands to separate PM5 units are dispatched in parallel
 - **Isolation**: A failure or delay on one unit does not halt communication with others
 
@@ -35,31 +35,37 @@ CE060030-43E5-11E4-916C-0800200C9A66
 
 ## 2. CSAFE Protocol
 ### Frame Format
-RowPilot uses the Extended CSAFE frame format for all communication to ensure compatibility when multiple PM5 units are connected.
+RowPilot builds Standard CSAFE frames (`0xF1 ... 0xF2`) in Practice Mode and Extended CSAFE frames (`0xF0 [Dest] [Src] ... 0xF2`) in multi-device Manager Mode, with XOR checksums and byte stuffing.
 
 ```
-F0 [Destination] [Source] [Payload] [Checksum] F2
+Standard: F1 [Stuffed(Payload + Checksum)] F2
+Extended: F0 [Stuffed(Dest + Src + Payload + Checksum)] F2
 ```
-
-- **Destination**: `0xFD` (PM5)
-- **Source**: `0x00` (Host device)
 
 ### Byte Stuffing
-Control bytes in the range `0xF0`–`0xF3` within the payload are escaped in accordance with the CSAFE specification to prevent framing collisions.
+Control bytes `0xF0`, `0xF1`, `0xF2`, and `0xF3` within the payload or checksum are byte-stuffed as `0xF3, (byte & 0x03)` on transmit and unstuffed on receive in accordance with the Concept2 PM5 CSAFE specification.
+
+### ATT MTU Handling
+- **Manager Mode (`PM5ManagerViewModel`)**: Transmits full CSAFE frames over BLE ATT MTU without manual 20-byte chunking, letting iOS CoreBluetooth negotiate packet segmentation cleanly.
+- **Practice Mode (`RowErgManager`)**: Serializes chunked writes via a sequential FIFO queue (`pendingCSAFEQueue`) with inter-chunk spacing.
 
 ---
 
 ## 3. Key Data Streams
-RowPilot reads the following data from each PM5 during an active workout session.
+RowPilot subscribes to Concept2 notifications (and optionally pairs a standard BLE Heart Rate sensor `0x180D`/`0x2A37`) during active sessions.
 
-| CSAFE Command | Data Acquired |
+| Stream / Characteristic | Data Acquired |
 |---|---|
-| `0x31` General Status | Distance (m), Elapsed Time |
-| `0x32` Rowing Status | Stroke Rate (SPM), Pace (/500m) |
-| `0x22` Data Point | Machine Status, CSAFE response status |
+| `0x0031` General Status | Elapsed Time, Distance (m), Workout State, Interval Type |
+| `0x0032` Additional Status 1 | Stroke Rate (SPM), Pace (/500m), Heart Rate (`1..<255` valid; `255` invalid/absent ignored) |
+| `0x0033` Additional Status 2 | Interval / Average Power (Watts), Total Calories |
+| `0x0035` Stroke Data | Projected Distance/Time, Stroke Count (debug inspection in Manager Mode) |
+| `0x0036` Additional Stroke Data | Instantaneous Power (Watts) |
+| `0x180D / 0x2A37` BLE Heart Rate | Live Heart Rate (directly from PM5 HRS or dedicated iPhone-paired chest/arm strap via `HeartRateSensorManager`) |
+| `0x0022` CSAFE Data Point | Machine Status (`0x80`–`0x8F`), CSAFE response status & unstuffed frames |
 
-### Polling Interval
-Data is polled at **4 Hz** during an active workout, providing smooth real-time updates to the RowPilot dashboard without saturating the BLE bandwidth.
+### Polling / Sampling Interval
+PM5 sample rates can be configured via `0x0034` (`1 Hz`, `2 Hz`, or `4 Hz`), and workout timeline data points (`WorkoutDataPoint`) are recorded at 1 Hz alongside optional heart rate values.
 
 ---
 
@@ -92,7 +98,7 @@ Before programming a new workout, RowPilot ensures all connected PM5 units are i
 - Base timeout: **9.0 seconds**
 - The timeout is dynamically extended if transitional states (`Busy`, `InUse`, `Finish`) are detected, accommodating PM5-side save operations and state transitions.
 
-For full details on the state-synchronized architecture, see [PM5 Communication Architecture v4](./PM5%20Communication%20Architecture%20v4.md).
+For full details on the state-synchronized architecture, see [PM5 Communication Architecture v4.1](./PM5%20Communication%20Architecture%20v4.1.md).
 
 ---
 
@@ -116,6 +122,6 @@ The PM5 communication stack in RowPilot is built for reliability in real-world e
 
 ---
 
-<hr>Version: 1.0<br>
+<hr>Version: 1.1<br>
 Author: Kaito Nakahira / Antigravity AI<br>
-Date: 2026-06-25
+Date: 2026-11-24

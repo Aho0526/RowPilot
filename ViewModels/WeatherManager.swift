@@ -78,17 +78,34 @@ class WeatherManager: ObservableObject {
         let lat = location.coordinate.latitude
         let lon = location.coordinate.longitude
         
-        // current_weather + 直近1時間の降水確率(hourly)を取得
-        let urlString = "https://api.open-meteo.com/v1/forecast?latitude=\(lat)&longitude=\(lon)&current_weather=true&hourly=precipitation_probability&forecast_days=1&timezone=auto"
-        guard let url = URL(string: urlString) else { return }
+        var components = URLComponents(string: "https://api.open-meteo.com/v1/forecast")
+        components?.queryItems = [
+            URLQueryItem(name: "latitude", value: String(lat)),
+            URLQueryItem(name: "longitude", value: String(lon)),
+            URLQueryItem(name: "current_weather", value: "true"),
+            URLQueryItem(name: "hourly", value: "precipitation_probability"),
+            URLQueryItem(name: "forecast_days", value: "1"),
+            URLQueryItem(name: "timezone", value: "auto")
+        ]
+        guard let url = components?.url else {
+            isLoading = false
+            return
+        }
         
-        URLSession.shared.dataTask(with: url) { [weak self] data, _, error in
+        URLSession.shared.dataTask(with: url) { [weak self] data, response, error in
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.isLoading = false
                 
                 if let error = error {
+                    if (error as? URLError)?.code == .cancelled || (error as NSError).code == NSURLErrorCancelled {
+                        return
+                    }
                     self.errorMessage = error.localizedDescription
+                    return
+                }
+                if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+                    self.errorMessage = "Weather HTTP \(http.statusCode)"
                     return
                 }
                 guard let data = data,

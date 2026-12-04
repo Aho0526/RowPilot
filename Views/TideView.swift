@@ -17,6 +17,7 @@ struct TideView: View {
 struct TideContent: View {
     @EnvironmentObject var app: AppViewModel
     @ObservedObject var tideManager: TideManager
+    @ObservedObject private var subManager = SubscriptionManager.shared
     @State private var currentLocationName: String = "Waiting for GPS".localized
     @State private var lastGeocodedLocation: CLLocation?
     @State private var showingHelp = false
@@ -64,7 +65,7 @@ struct TideContent: View {
                         Spacer()
 
                         // 観測所地図選択ボタン（Proプラン以上で表示）
-                        if SubscriptionManager.shared.currentPlan.hasCustomTideStation {
+                        if subManager.currentPlan.hasCustomTideStation {
                             Button {
                                 showingStationMap = true
                             } label: {
@@ -183,7 +184,7 @@ struct TideContent: View {
                                     .lineLimit(1)
                             }
                             
-                            if let station = tideManager.nearestStation {
+                            if let station = tideManager.selectedStation ?? tideManager.nearestStation {
                                 Text(station.name)
                                     .font(.system(size: 10))
                                     .foregroundColor(Theme.textSecondary)
@@ -423,7 +424,7 @@ struct TideContent: View {
     // MARK: - Logic
     
     private func generateDateList(around baseDate: Date) {
-        let calendar = Calendar.current
+        let calendar = TideManager.jstCalendar
         var dates: [Date] = []
         let startOfBaseDate = calendar.startOfDay(for: baseDate)
         
@@ -513,6 +514,8 @@ struct TideChart: View {
     
     private var keyFormatter: DateFormatter {
         let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TideManager.jstTimeZone
         f.dateFormat = "yyyy-MM-dd"
         return f
     }
@@ -589,8 +592,8 @@ struct TideChart: View {
                         }
                         
                         // 現在時刻インジケータ (今日の場合)
-                        if Calendar.current.isDate(Date(), inSameDayAs: tideData.date) {
-                            let currentHour = Calendar.current.component(.hour, from: Date())
+                        if TideManager.jstCalendar.isDate(Date(), inSameDayAs: tideData.date) {
+                            let currentHour = TideManager.jstCalendar.component(.hour, from: Date())
                             RuleMark(x: .value("Now", currentHour))
                                 .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [5]))
                                 .foregroundStyle(Theme.textSecondary)
@@ -757,6 +760,14 @@ struct ThresholdSettingsPopoverView: View {
         .padding(14)
         .frame(width: 220)
         .background(Theme.cardBackground)
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("完了".localized) {
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                }
+            }
+        }
         .presentationCompactAdaptation(.popover) // iPhoneでもpopover表示
     }
 }

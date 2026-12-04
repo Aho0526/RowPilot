@@ -22,30 +22,43 @@ struct ManagerWorkoutDashboardView: View {
     
     @AppStorage("pm5GridColumns") private var pm5GridColumns: Int = 2
     @State private var isLandscapeMode: Bool = false
-    @AppStorage("userSubscriptionPlan") private var currentPlan: SubscriptionPlan = .free
+    @ObservedObject private var subManager = SubscriptionManager.shared
+    @ObservedObject private var settingsManager = SettingsManager.shared
     @State private var showingSubscription: Bool = false
     @State private var isLocked = false
     @State private var lockWarningMessage: String? = nil
     @State private var showHelpSheet = false
     @State private var vibrationTask: Task<Void, Never>? = nil
+
+    private var isDistanceWorkout: Bool {
+        viewModel.workoutDistance != nil && viewModel.workoutRestTime == nil
+    }
+
+    private var isShowingRaceCanvas: Bool {
+        isLandscapeMode && isDistanceWorkout && subManager.canUseRaceView
+    }
     
     var body: some View {
         GeometryReader { geo in
             let isLandscape = geo.size.width > geo.size.height
-            let isDistanceWorkout = viewModel.workoutDistance != nil && viewModel.workoutRestTime == nil
+            let distanceWorkout = isDistanceWorkout
             
             ZStack {
                 Theme.background.ignoresSafeArea()
                 
-                if isLandscape && isDistanceWorkout {
-                    if currentPlan.hasRaceView {
+                if isLandscape && distanceWorkout {
+                    if subManager.canUseRaceView {
                         // MARK: - Landscape Race View (単一距離のみ)
                         ManagerRaceView(
                             viewModel: viewModel,
                             showRepeatAlert: $showRepeatAlert,
+                            showSaveAlert: $showSaveAlert,
+                            showBackAlert: $showBackAlert,
                             showModeSettings: $showModeSettings,
                             showEditSheet: $showEditSheet,
-                            showZoomSettings: $showZoomSettings
+                            showZoomSettings: $showZoomSettings,
+                            isLocked: isLocked,
+                            onLockedTap: { showLockWarning() }
                         )
                     } else {
                         // MARK: - Locked Landscape Race View
@@ -77,6 +90,7 @@ struct ManagerWorkoutDashboardView: View {
                             LazyVGrid(columns: columns, spacing: 8) {
                                 ForEach(viewModel.sortedConnectedDevices, id: \.identifier) { device in
                                     let number = viewModel.deviceNumbers[device.identifier] ?? 0
+                                    let isInterval = viewModel.workoutRestTime != nil || viewModel.workoutVariableIntervals != nil
                                     if let metrics = viewModel.deviceMetrics[device.identifier] {
                                         PM5MetricsCardView(
                                             metrics: metrics,
@@ -85,6 +99,8 @@ struct ManagerWorkoutDashboardView: View {
                                             targetDistance: viewModel.workoutDistance,
                                             targetTime: viewModel.workoutTime,
                                             targetCalories: viewModel.workoutCalories,
+                                            isIntervalWorkout: isInterval,
+                                            variableIntervals: viewModel.workoutVariableIntervals,
                                             isDisconnected: viewModel.disconnectedDeviceIDs.contains(device.identifier),
                                             onRetry: { viewModel.retryWorkflow(for: device.identifier) }
                                         )
@@ -96,6 +112,8 @@ struct ManagerWorkoutDashboardView: View {
                                             targetDistance: viewModel.workoutDistance,
                                             targetTime: viewModel.workoutTime,
                                             targetCalories: viewModel.workoutCalories,
+                                            isIntervalWorkout: isInterval,
+                                            variableIntervals: viewModel.workoutVariableIntervals,
                                             isDisconnected: viewModel.disconnectedDeviceIDs.contains(device.identifier),
                                             onRetry: { viewModel.retryWorkflow(for: device.identifier) }
                                         )
@@ -111,19 +129,51 @@ struct ManagerWorkoutDashboardView: View {
                 
                 lockWarningToast
             }
-            .onAppear { isLandscapeMode = geo.size.width > geo.size.height }
+            .onAppear {
+                setOrientation(.allButUpsideDown)
+                isLandscapeMode = geo.size.width > geo.size.height
+                UIApplication.shared.isIdleTimerDisabled = settingsManager.settings.preventScreenDimming
+            }
             .onChange(of: geo.size) { _, newSize in isLandscapeMode = newSize.width > newSize.height }
+            .onChange(of: settingsManager.settings.preventScreenDimming) { _, newValue in
+                UIApplication.shared.isIdleTimerDisabled = newValue
+            }
+            .onDisappear {
+                UIApplication.shared.isIdleTimerDisabled = false
+                setOrientation(.portrait)
+            }
         }
-        .navigationTitle(isLandscapeMode ? "Race View".localized : "Dashboard".localized)
+        .navigationTitle(isShowingRaceCanvas ? "Race View".localized : "Dashboard".localized)
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
         .toolbar {
-            if isLandscapeMode {
-                // MARK: - Landscape Toolbar
+            // ナビゲーションバー表示時はロック中でない限り常に戻るボタンを表示
+            if !isShowingRaceCanvas && !isLocked {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button(action: {
+                        if viewModel.isSaved {
+                            viewModel.resetAllDevices()
+                            dismiss()
+                        } else {
+                            showBackAlert = true
+                        }
+                    }) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "chevron.left")
+                            Text("Back".localized)
+                        }
+                        .foregroundColor(Theme.accent)
+                    }
+                }
+            }
+
+            if isLandscapeMode && !isShowingRaceCanvas {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Menu {
-                        Button(action: { showZoomSettings = true }) {
-                            Label("レースズーム".localized, systemImage: "ruler")
+                        if isDistanceWorkout && subManager.canUseRaceView {
+                            Button(action: { showZoomSettings = true }) {
+                                Label("レースズーム".localized, systemImage: "ruler")
+                            }
                         }
                         Button(action: {
                             if isLocked {
@@ -157,28 +207,7 @@ struct ManagerWorkoutDashboardView: View {
                             .foregroundColor(Theme.accent)
                     }
                 }
-            } else {
-                // MARK: - Portrait Toolbar
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button(action: {
-                        if isLocked {
-                            showLockWarning()
-                        } else {
-                            if viewModel.isSaved {
-                                viewModel.resetAllDevices()
-                                dismiss()
-                            } else {
-                                showBackAlert = true
-                            }
-                        }
-                    }) {
-                        HStack(spacing: 4) {
-                            Image(systemName: "chevron.left")
-                            Text("Back".localized)
-                        }
-                        .foregroundColor(isLocked ? .gray : Theme.accent)
-                    }
-                }
+            } else if !isLandscapeMode {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button(action: {
                         showHelpSheet = true
@@ -190,11 +219,16 @@ struct ManagerWorkoutDashboardView: View {
                 }
             }
         }
-        .toolbar(isLandscapeMode ? .hidden : .visible, for: .navigationBar)
+        .toolbar(isShowingRaceCanvas ? .hidden : .visible, for: .navigationBar)
         .toolbarBackground(.hidden, for: .navigationBar)
-        .toolbar(isLandscapeMode ? .hidden : .visible, for: .tabBar)
+        .toolbar(isShowingRaceCanvas ? .hidden : .visible, for: .tabBar)
         .navigationDestination(isPresented: $showWorkoutSetup) {
             ManagerWorkoutSetupView(viewModel: viewModel)
+        }
+        .onChange(of: showWorkoutSetup) { _, isPresented in
+            if !isPresented {
+                viewModel.isFromDashboard = false
+            }
         }
         .onChange(of: viewModel.shouldPopToDashboard) { _, newValue in
             if newValue {
@@ -215,50 +249,26 @@ struct ManagerWorkoutDashboardView: View {
             Text("Would you like to save all connected erg records?".localized)
         }
         .alert("Repeat Workout".localized, isPresented: $showRepeatAlert) {
-            Button("Save and Repeat".localized) {
-                viewModel.saveAllRecords(recordManager: appViewModel.recordManager)
-                triggerShareFlowIfEnabled {
-                    if let intervals = viewModel.workoutVariableIntervals, !intervals.isEmpty {
-                        viewModel.resetAndStartVariableIntervalWorkout(intervals: intervals)
-                    } else if let rest = viewModel.workoutRestTime {
-                        viewModel.resetAndStartIntervalWorkout(
-                            distance: viewModel.workoutDistance,
-                            time: viewModel.workoutTime,
-                            calories: viewModel.workoutCalories,
-                            rest: rest
-                        )
-                    } else {
-                        viewModel.resetAndStartWorkout(
-                            distance: viewModel.workoutDistance,
-                            time: viewModel.workoutTime,
-                            calories: viewModel.workoutCalories,
-                            split: viewModel.workoutDistance != nil ? viewModel.workoutSplitDistance : (viewModel.workoutTime != nil ? viewModel.workoutSplitTime : viewModel.workoutSplitCalories)
-                        )
+            if viewModel.isSaved {
+                Button("Repeat".localized) {
+                    restartCurrentWorkout()
+                }
+            } else {
+                Button("Save and Repeat".localized) {
+                    viewModel.saveAllRecords(recordManager: appViewModel.recordManager)
+                    triggerShareFlowIfEnabled {
+                        restartCurrentWorkout()
                     }
                 }
-            }
-            Button("Discard and Repeat".localized, role: .destructive) {
-                if let intervals = viewModel.workoutVariableIntervals, !intervals.isEmpty {
-                    viewModel.resetAndStartVariableIntervalWorkout(intervals: intervals)
-                } else if let rest = viewModel.workoutRestTime {
-                    viewModel.resetAndStartIntervalWorkout(
-                        distance: viewModel.workoutDistance,
-                        time: viewModel.workoutTime,
-                        calories: viewModel.workoutCalories,
-                        rest: rest
-                    )
-                } else {
-                    viewModel.resetAndStartWorkout(
-                        distance: viewModel.workoutDistance,
-                        time: viewModel.workoutTime,
-                        calories: viewModel.workoutCalories,
-                        split: viewModel.workoutDistance != nil ? viewModel.workoutSplitDistance : (viewModel.workoutTime != nil ? viewModel.workoutSplitTime : viewModel.workoutSplitCalories)
-                    )
+                Button("Discard and Repeat".localized, role: .destructive) {
+                    restartCurrentWorkout()
                 }
             }
             Button("Cancel".localized, role: .cancel) {}
         } message: {
-            Text("Would you like to save current results before repeating?".localized)
+            Text(viewModel.isSaved
+                 ? "結果を保存済みです。同じメニューをもう一度開始しますか？".localized
+                 : "Would you like to save current results before repeating?".localized)
         }
         .alert("Finish Workout".localized, isPresented: $showBackAlert) {
             Button("Finish without saving".localized, role: .destructive) {
@@ -314,6 +324,45 @@ struct ManagerWorkoutDashboardView: View {
             }
         }
     }
+
+    private func restartCurrentWorkout() {
+        if let intervals = viewModel.workoutVariableIntervals, !intervals.isEmpty {
+            viewModel.resetAndStartVariableIntervalWorkout(intervals: intervals)
+        } else if let rest = viewModel.workoutRestTime {
+            viewModel.resetAndStartIntervalWorkout(
+                distance: viewModel.workoutDistance,
+                time: viewModel.workoutTime,
+                calories: viewModel.workoutCalories,
+                rest: rest
+            )
+        } else {
+            viewModel.resetAndStartWorkout(
+                distance: viewModel.workoutDistance,
+                time: viewModel.workoutTime,
+                calories: viewModel.workoutCalories,
+                split: viewModel.workoutDistance != nil ? viewModel.workoutSplitDistance : (viewModel.workoutTime != nil ? viewModel.workoutSplitTime : viewModel.workoutSplitCalories)
+            )
+        }
+    }
+
+    private func setOrientation(_ orientation: UIInterfaceOrientationMask) {
+        AppDelegate.orientationLock = orientation
+        #if os(iOS)
+        if #available(iOS 16.0, *) {
+            if let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
+                windowScene.requestGeometryUpdate(.iOS(interfaceOrientations: orientation)) { error in
+                    print("ManagerWorkoutDashboardView: Orientation update error -> \(error)")
+                }
+                for window in windowScene.windows {
+                    window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+                }
+            }
+        } else {
+            UIDevice.current.setValue(orientation.rawValue, forKey: "orientation")
+            UIViewController.attemptRotationToDeviceOrientation()
+        }
+        #endif
+    }
     
     // MARK: - Dashboard Header
     private var dashboardHeader: some View {
@@ -340,6 +389,13 @@ struct ManagerWorkoutDashboardView: View {
                             .font(.system(size: 26, weight: .bold, design: .rounded))
                             .foregroundColor(Theme.accent)
                         Text("Target Calories".localized)
+                            .font(.system(size: 11))
+                            .foregroundColor(Theme.textSecondary)
+                    } else if let varIntervals = viewModel.workoutVariableIntervals, !varIntervals.isEmpty {
+                        Text("\(varIntervals.count) Intervals")
+                            .font(.system(size: 24, weight: .bold, design: .rounded))
+                            .foregroundColor(Theme.accent)
+                        Text("Variable Interval".localized)
                             .font(.system(size: 11))
                             .foregroundColor(Theme.textSecondary)
                     }
@@ -412,6 +468,22 @@ struct ManagerWorkoutDashboardView: View {
                     }
                     .frame(width: 52)
                 }
+
+                // 保存ボタン
+                Button(action: {
+                    showSaveAlert = true
+                }) {
+                    VStack(spacing: 4) {
+                        Image(systemName: viewModel.isSaved ? "checkmark.circle.fill" : "square.and.arrow.down.fill")
+                            .font(.system(size: 22))
+                            .foregroundColor(viewModel.isSaved ? .green : .mint)
+                        Text(viewModel.isSaved ? "Saved".localized : "Save".localized)
+                            .font(.system(size: 10))
+                            .foregroundColor(viewModel.isSaved ? .green : Theme.textSecondary)
+                    }
+                    .frame(width: 44)
+                }
+                .disabled(viewModel.isSaved)
                 
                 // モード設定ボタン
                 Button(action: {
@@ -618,6 +690,8 @@ struct PM5MetricsCardView: View {
     let targetDistance: Int?
     let targetTime: Int?
     let targetCalories: Int?
+    var isIntervalWorkout: Bool = false
+    var variableIntervals: [VariableIntervalEntry]? = nil
     let isDisconnected: Bool
     var onRetry: (() -> Void)? = nil
     
@@ -684,10 +758,21 @@ struct PM5MetricsCardView: View {
             ZStack {
                 VStack(spacing: 4) {
                     // 常時表示行1: 残り + 経過時間
+                    let activeSegment: VariableIntervalEntry? = {
+                        guard let intervals = variableIntervals, !intervals.isEmpty else { return nil }
+                        let idx = min(metrics.completedIntervalCount, intervals.count - 1)
+                        return intervals[idx]
+                    }()
+                    let effectiveTargetDistance = targetDistance ?? activeSegment?.distanceMeters
+                    let effectiveTargetTime = targetTime ?? activeSegment?.timeSeconds
+                    let effectiveTargetCalories = targetCalories ?? activeSegment?.calories
+                    let progressDistance = isIntervalWorkout ? metrics.currentIntervalWorkDistance : metrics.distance
+                    let progressTime = isIntervalWorkout ? metrics.currentIntervalWorkTime : metrics.elapsedTime
+
                     HStack(spacing: 6) {
                         // 残り距離 or 残り時間 or 残りカロリー
-                        if let targetDist = targetDistance {
-                            let remaining = max(Double(targetDist) - metrics.distance, 0)
+                        if let targetDist = effectiveTargetDistance {
+                            let remaining = max(Double(targetDist) - progressDistance, 0)
                             CompactMetricView(
                                 label: "Remaining".localized,
                                 value: String(format: "%.0fm", remaining),
@@ -697,8 +782,8 @@ struct PM5MetricsCardView: View {
                                 labelFontSize: baseFontSize - 4,
                                 valueFontSize: valueFontSize
                             )
-                        } else if let targetSec = targetTime {
-                            let remaining = max(Double(targetSec) - metrics.elapsedTime, 0)
+                        } else if let targetSec = effectiveTargetTime {
+                            let remaining = max(Double(targetSec) - progressTime, 0)
                             CompactMetricView(
                                 label: "Remaining".localized,
                                 value: formatCompactTime(seconds: Int(remaining)),
@@ -708,8 +793,9 @@ struct PM5MetricsCardView: View {
                                 labelFontSize: baseFontSize - 4,
                                 valueFontSize: valueFontSize
                             )
-                        } else if let targetCals = targetCalories {
-                            let remaining = max(Double(targetCals) - metrics.calories, 0)
+                        } else if let targetCals = effectiveTargetCalories {
+                            let intervalCals = isIntervalWorkout ? max(metrics.calories - metrics.intervalStartCalories, 0) : metrics.calories
+                            let remaining = max(Double(targetCals) - intervalCals, 0)
                             CompactMetricView(
                                 label: "Remaining".localized,
                                 value: String(format: "%.0fCal", remaining),
@@ -722,7 +808,7 @@ struct PM5MetricsCardView: View {
                         }
                         
                         // 経過時間 or 距離
-                        if targetTime != nil {
+                        if effectiveTargetTime != nil || isIntervalWorkout {
                             CompactMetricView(
                                 label: "Distance".localized,
                                 value: String(format: "%.0fm", metrics.distance),
@@ -742,6 +828,35 @@ struct PM5MetricsCardView: View {
                                 labelFontSize: baseFontSize - 4,
                                 valueFontSize: valueFontSize
                             )
+                        }
+                    }
+
+                    // インターバル時は累積経過時間も確認できるように表示
+                    if effectiveTargetTime != nil || isIntervalWorkout {
+                        HStack(spacing: 6) {
+                            CompactMetricView(
+                                label: "Duration".localized,
+                                value: formatElapsedWithMs(seconds: metrics.elapsedTime),
+                                icon: "timer",
+                                color: .white.opacity(0.9),
+                                isDisconnected: isDisconnected,
+                                labelFontSize: baseFontSize - 4,
+                                valueFontSize: valueFontSize
+                            )
+                            if let intervals = variableIntervals, !intervals.isEmpty {
+                                let currentIndex = min(metrics.completedIntervalCount + 1, intervals.count)
+                                CompactMetricView(
+                                    label: "Interval".localized,
+                                    value: "\(currentIndex)/\(intervals.count)",
+                                    icon: "repeat",
+                                    color: .orange,
+                                    isDisconnected: isDisconnected,
+                                    labelFontSize: baseFontSize - 4,
+                                    valueFontSize: valueFontSize
+                                )
+                            } else {
+                                Spacer()
+                            }
                         }
                     }
                     
@@ -1019,8 +1134,14 @@ struct ManagerModeSettingsView: View {
     @Binding var showWorkoutSetup: Bool
     @Binding var showModeSettings: Bool
     let isLocked: Bool
-    
+
+    @ObservedObject private var settingsManager = SettingsManager.shared
     @State private var lockWarningMessage: String? = nil
+    @State private var showUnsavedChangeConfirm: Bool = false
+
+    private var hasUnsavedProgress: Bool {
+        !viewModel.isSaved && viewModel.deviceMetrics.values.contains { $0.distance > 0 || $0.elapsedTime > 0 }
+    }
     
     @AppStorage("pm5DisplayMode") private var pm5DisplayMode: Int = 1
     @AppStorage("pm5GridColumns") private var pm5GridColumns: Int = 2
@@ -1051,6 +1172,8 @@ struct ManagerModeSettingsView: View {
                         Button(action: {
                             if isLocked {
                                 showLockWarning()
+                            } else if hasUnsavedProgress {
+                                showUnsavedChangeConfirm = true
                             } else {
                                 viewModel.isFromDashboard = true
                                 showModeSettings = false
@@ -1065,6 +1188,13 @@ struct ManagerModeSettingsView: View {
                             }
                             .foregroundColor(isLocked ? .gray : .accentColor)
                         }
+                    }
+
+                    Section(header: Text("Display".localized)) {
+                        Toggle("Prevent Screen Dimming".localized, isOn: $settingsManager.settings.preventScreenDimming)
+                        Text("Screen Dimming Warning Hint".localized)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
                     }
                 
                 Section(header: Text("カードの表示サイズ".localized)) {
@@ -1104,24 +1234,15 @@ struct ManagerModeSettingsView: View {
                                 .fontWeight(.bold)
                                 .foregroundColor(.orange)
                         }
-                        Slider(
-                            value: Binding(
-                                get: { Double(viewModel.retrievalSpeedHz) },
-                                set: { viewModel.updateRetrievalSpeed(Int($0)) }
-                            ),
-                            in: 1...4,
-                            step: 1
-                        )
-                        .tint(.orange)
-                        HStack {
-                            Text("1 Hz")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                            Spacer()
-                            Text("4 Hz")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
+                        Picker("データ取得スピード (Hz)".localized, selection: Binding(
+                            get: { viewModel.retrievalSpeedHz },
+                            set: { viewModel.updateRetrievalSpeed($0) }
+                        )) {
+                            Text("1 Hz").tag(1)
+                            Text("2 Hz").tag(2)
+                            Text("4 Hz").tag(4)
                         }
+                        .pickerStyle(.segmented)
                     }
                 }
             }
@@ -1147,6 +1268,18 @@ struct ManagerModeSettingsView: View {
             .navigationBarItems(trailing: Button("完了".localized) {
                 showModeSettings = false
             })
+            .alert("未保存のデータがあります".localized, isPresented: $showUnsavedChangeConfirm) {
+                Button("破棄してメニューを変更".localized, role: .destructive) {
+                    viewModel.isFromDashboard = true
+                    showModeSettings = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                        showWorkoutSetup = true
+                    }
+                }
+                Button("Cancel".localized, role: .cancel) {}
+            } message: {
+                Text("現在のワークアウト結果はまだ保存されていません。メニューを変更すると現在の計測データがリセットされます。".localized)
+            }
         }
     }
 

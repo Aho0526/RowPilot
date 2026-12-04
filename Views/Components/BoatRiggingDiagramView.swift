@@ -373,22 +373,22 @@ struct BoatRiggingDiagramView: View {
                         // ストローク側ブレース (細い線)
                         Path { path in
                             path.move(to: CGPoint(x: centerlineX - hullHalfWidth, y: riggerStrokeAnchorY))
-                            path.addLine(to: CGPoint(x: pinLeftX, y: pinY))
+                            path.addLine(to: CGPoint(x: pinLeftX, y: riggerPinY))
                             path.move(to: CGPoint(x: centerlineX + hullHalfWidth, y: riggerStrokeAnchorY))
-                            path.addLine(to: CGPoint(x: pinRightX, y: pinY))
+                            path.addLine(to: CGPoint(x: pinRightX, y: riggerPinY))
                         }
                         .stroke(stayColor, lineWidth: 1.8)
                         
                         // メインアーム (太い線 - ピンからボウ側ガンネルへ)
                         Path { path in
-                            path.move(to: CGPoint(x: pinLeftX, y: pinY))
+                            path.move(to: CGPoint(x: pinLeftX, y: riggerPinY))
                             path.addQuadCurve(
                                 to: CGPoint(x: centerlineX - hullHalfWidth, y: riggerBowAnchorY),
                                 control: CGPoint(x: pinLeftX + 25, y: riggerBowAnchorY)
                             )
                             path.addLine(to: CGPoint(x: centerlineX + hullHalfWidth, y: riggerBowAnchorY))
                             path.addQuadCurve(
-                                to: CGPoint(x: pinRightX, y: pinY),
+                                to: CGPoint(x: pinRightX, y: riggerPinY),
                                 control: CGPoint(x: pinRightX - 25, y: riggerBowAnchorY)
                             )
                         }
@@ -398,14 +398,14 @@ struct BoatRiggingDiagramView: View {
                         // ストレートリガー: V字型ステー形状（ピンから前後2本のアーム）
                         Path { path in
                             // 左側
-                            path.move(to: CGPoint(x: pinLeftX, y: pinY))
+                            path.move(to: CGPoint(x: pinLeftX, y: riggerPinY))
                             path.addLine(to: CGPoint(x: centerlineX - hullHalfWidth, y: riggerStrokeAnchorY))
-                            path.move(to: CGPoint(x: pinLeftX, y: pinY))
+                            path.move(to: CGPoint(x: pinLeftX, y: riggerPinY))
                             path.addLine(to: CGPoint(x: centerlineX - hullHalfWidth, y: riggerBowAnchorY))
                             // 右側
-                            path.move(to: CGPoint(x: pinRightX, y: pinY))
+                            path.move(to: CGPoint(x: pinRightX, y: riggerPinY))
                             path.addLine(to: CGPoint(x: centerlineX + hullHalfWidth, y: riggerStrokeAnchorY))
-                            path.move(to: CGPoint(x: pinRightX, y: pinY))
+                            path.move(to: CGPoint(x: pinRightX, y: riggerPinY))
                             path.addLine(to: CGPoint(x: centerlineX + hullHalfWidth, y: riggerBowAnchorY))
                         }
                         .stroke(wingColor, style: StrokeStyle(lineWidth: 3, lineCap: .round))
@@ -416,7 +416,7 @@ struct BoatRiggingDiagramView: View {
                     if isWing {
                         Path { path in
                             path.move(to: CGPoint(x: centerlineX + hullHalfWidth, y: riggerStrokeAnchorY))
-                            path.addLine(to: CGPoint(x: pinRightX, y: pinY))
+                            path.addLine(to: CGPoint(x: pinRightX, y: riggerPinY))
                         }
                         .stroke(stayColor, lineWidth: 1.8)
                         
@@ -424,7 +424,7 @@ struct BoatRiggingDiagramView: View {
                             path.move(to: CGPoint(x: centerlineX - hullHalfWidth, y: riggerBowAnchorY))
                             path.addLine(to: CGPoint(x: centerlineX + hullHalfWidth, y: riggerBowAnchorY))
                             path.addQuadCurve(
-                                to: CGPoint(x: pinRightX, y: pinY),
+                                to: CGPoint(x: pinRightX, y: riggerPinY),
                                 control: CGPoint(x: pinRightX - 25, y: riggerBowAnchorY)
                             )
                         }
@@ -433,9 +433,9 @@ struct BoatRiggingDiagramView: View {
                     } else {
                         // スウィープ + ストレート: V字型ステー
                         Path { path in
-                            path.move(to: CGPoint(x: pinRightX, y: pinY))
+                            path.move(to: CGPoint(x: pinRightX, y: riggerPinY))
                             path.addLine(to: CGPoint(x: centerlineX + hullHalfWidth, y: riggerStrokeAnchorY))
-                            path.move(to: CGPoint(x: pinRightX, y: pinY))
+                            path.move(to: CGPoint(x: pinRightX, y: riggerPinY))
                             path.addLine(to: CGPoint(x: centerlineX + hullHalfWidth, y: riggerBowAnchorY))
                         }
                         .stroke(wingColor, style: StrokeStyle(lineWidth: 3, lineCap: .round))
@@ -775,6 +775,7 @@ struct BoatRiggingDiagramView: View {
                             dragStartPinYOffset = riggerPinYOffset
                             dragStartBowOffset = riggerBowOffset
                             dragStartStrokeOffset = riggerStrokeOffset
+                            dragStartXScale = riggerXScaleFactor
                         }
                     }
             )
@@ -1560,8 +1561,8 @@ struct BoatRiggingDiagramView: View {
                     // Pin-to-pin axis line (horizontal axis in 3D)
                     Path { path in
                         drawClippedLine(
-                            Point3D(x: -halfSpanVal, y: pinHeight3dStarboard, z: 40.0),
-                            Point3D(x: halfSpanVal, y: pinHeight3dStarboard, z: 40.0),
+                            Point3D(x: -halfSpan3D, y: pinHeight3dStarboard, z: z3d_pin),
+                            Point3D(x: halfSpan3D, y: pinHeight3dStarboard, z: z3d_pin),
                             &path
                         )
                     }
@@ -1596,12 +1597,12 @@ struct BoatRiggingDiagramView: View {
                     Path { path in
                         drawClippedLine(
                             Point3D(x: -5.0, y: pinHeight3dStarboard, z: targetZ),
-                            Point3D(x: -5.0, y: pinHeight3dStarboard, z: 40.0),
+                            Point3D(x: -5.0, y: pinHeight3dStarboard, z: z3d_pin),
                             &path
                         )
                         drawClippedLine(
                             Point3D(x: 5.0, y: pinHeight3dStarboard, z: targetZ),
-                            Point3D(x: 5.0, y: pinHeight3dStarboard, z: 40.0),
+                            Point3D(x: 5.0, y: pinHeight3dStarboard, z: z3d_pin),
                             &path
                         )
                     }
@@ -1621,22 +1622,22 @@ struct BoatRiggingDiagramView: View {
                                 .frame(width: 4, height: 4)
                                 .position(project(5.0, pinHeight3dStarboard, targetZ))
                         }
-                        if isPointVisible(Point3D(x: -5.0, y: pinHeight3dStarboard, z: 40.0)) {
+                        if isPointVisible(Point3D(x: -5.0, y: pinHeight3dStarboard, z: z3d_pin)) {
                             Circle()
                                 .fill(fsColor)
                                 .frame(width: 4, height: 4)
-                                .position(project(-5.0, pinHeight3dStarboard, 40.0))
+                                .position(project(-5.0, pinHeight3dStarboard, z3d_pin))
                         }
-                        if isPointVisible(Point3D(x: 5.0, y: pinHeight3dStarboard, z: 40.0)) {
+                        if isPointVisible(Point3D(x: 5.0, y: pinHeight3dStarboard, z: z3d_pin)) {
                             Circle()
                                 .fill(fsColor)
                                 .frame(width: 4, height: 4)
-                                .position(project(5.0, pinHeight3dStarboard, 40.0))
+                                .position(project(5.0, pinHeight3dStarboard, z3d_pin))
                         }
                     }
                     
                     // Midpoint label
-                    let midZ = (40.0 + targetZ) / 2.0
+                    let midZ = (z3d_pin + targetZ) / 2.0
                     let labelPt = Point3D(x: 6.5, y: pinHeight3dStarboard + 1.0, z: midZ)
                     if isPointVisible(labelPt) {
                         let pLabel = project(labelPt.x, labelPt.y, labelPt.z)

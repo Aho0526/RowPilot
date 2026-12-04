@@ -21,17 +21,24 @@ class SoundManager: ObservableObject {
     private let wordGapDuration: TimeInterval = 1.4
     
     init() {
-        setupAudioSession()
         prepareAudioPlayer()
     }
     
-    private func setupAudioSession() {
+    private func activateAudioSession() {
         do {
-            // Use .playback option to play even in silent mode if important, and .defaultToSpeaker
-            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.duckOthers, .defaultToSpeaker])
+            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.duckOthers])
             try AVAudioSession.sharedInstance().setActive(true)
         } catch {
             print("AudioSession setup failed: \(error)")
+        }
+    }
+
+    private func deactivateAudioSessionIfIdle() {
+        guard !isSOSActive && !isPressing else { return }
+        do {
+            try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        } catch {
+            print("AudioSession deactivation failed: \(error)")
         }
     }
     
@@ -45,6 +52,7 @@ class SoundManager: ObservableObject {
     func startPressingSound() {
         guard !isPressing else { return }
         isPressing = true
+        activateAudioSession()
         
         // Play a fast beep (Warning)
         // Beep every 0.25 seconds
@@ -59,8 +67,7 @@ class SoundManager: ObservableObject {
         isPressing = false
         pressingTimer?.invalidate()
         pressingTimer = nil
-        // Do not stop audioPlayer immediately if it's just a short beep, let it decay.
-        // But if SOS triggers appropriately, we might want to stop.
+        deactivateAudioSessionIfIdle()
     }
     
     // MARK: - SOS Alarm
@@ -69,6 +76,7 @@ class SoundManager: ObservableObject {
         stopPressingSound() // Ensure pressing sound stops
         guard !isSOSActive else { return }
         isSOSActive = true
+        activateAudioSession()
         
         // Start the SOS sequence loop
         startMorseSequence()
@@ -83,6 +91,7 @@ class SoundManager: ObservableObject {
         toneStopWorkItem?.cancel()
         toneStopWorkItem = nil
         audioPlayer?.stop()
+        deactivateAudioSessionIfIdle()
     }
     
     // MARK: - Internal Logic

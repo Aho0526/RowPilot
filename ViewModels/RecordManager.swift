@@ -26,7 +26,54 @@ class RecordManager: ObservableObject {
     }
     
     private let legacyRecordsKey = "RowPilotRecords"
+    private let externalImportIDsKey = "RowPilot_ExternalImportedRecordIDs"
+    private let deletedRecordIDsKey = "RowPilot_DeletedRecordIDs"
     private var cancellables = Set<AnyCancellable>()
+
+    func markAsExternalImport(recordID: UUID) {
+        var ids = Set(UserDefaults.standard.stringArray(forKey: externalImportIDsKey) ?? [])
+        ids.insert(recordID.uuidString)
+        UserDefaults.standard.set(Array(ids), forKey: externalImportIDsKey)
+    }
+
+    func isExternalImport(recordID: UUID) -> Bool {
+        let ids = UserDefaults.standard.stringArray(forKey: externalImportIDsKey) ?? []
+        return ids.contains(recordID.uuidString)
+    }
+
+    func removeExternalImportFlag(recordID: UUID) {
+        var ids = UserDefaults.standard.stringArray(forKey: externalImportIDsKey) ?? []
+        let before = ids.count
+        ids.removeAll { $0 == recordID.uuidString }
+        if ids.count != before {
+            UserDefaults.standard.set(ids, forKey: externalImportIDsKey)
+        }
+    }
+
+    func markRecordDeleted(recordID: UUID) {
+        var ids = UserDefaults.standard.stringArray(forKey: deletedRecordIDsKey) ?? []
+        if !ids.contains(recordID.uuidString) {
+            ids.append(recordID.uuidString)
+            if ids.count > 2000 {
+                ids.removeFirst(ids.count - 2000)
+            }
+            UserDefaults.standard.set(ids, forKey: deletedRecordIDsKey)
+        }
+    }
+
+    func unmarkRecordDeleted(recordID: UUID) {
+        var ids = UserDefaults.standard.stringArray(forKey: deletedRecordIDsKey) ?? []
+        let before = ids.count
+        ids.removeAll { $0 == recordID.uuidString }
+        if ids.count != before {
+            UserDefaults.standard.set(ids, forKey: deletedRecordIDsKey)
+        }
+    }
+
+    func isDeletedTombstone(recordID: UUID) -> Bool {
+        let ids = UserDefaults.standard.stringArray(forKey: deletedRecordIDsKey) ?? []
+        return ids.contains(recordID.uuidString)
+    }
     
     // MARK: - dataPoints JSONファイル管理
     // CoreDataのTransformableでSwift structを保存する際の制限を避けるため、
@@ -120,6 +167,55 @@ class RecordManager: ObservableObject {
     func deleteRoutePoints(for id: UUID) {
         try? FileManager.default.removeItem(at: routePointsURL(for: id))
     }
+
+    // MARK: - workoutMeta JSONファイル管理
+    var workoutMetaDirectory: URL {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+        return docs.appendingPathComponent("WorkoutMeta", isDirectory: true)
+    }
+
+    func workoutMetaURL(for id: UUID) -> URL {
+        workoutMetaDirectory.appendingPathComponent("\(id.uuidString).json")
+    }
+
+    func saveWorkoutMeta(_ meta: WorkoutExtendedMeta, for id: UUID) {
+        do {
+            try FileManager.default.createDirectory(at: workoutMetaDirectory, withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(meta)
+            try data.write(to: workoutMetaURL(for: id), options: .atomic)
+        } catch {
+            print("RecordManager: Failed to save workoutMeta: \(error)")
+        }
+    }
+
+    func loadWorkoutMeta(for id: UUID) -> WorkoutExtendedMeta? {
+        let url = workoutMetaURL(for: id)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(WorkoutExtendedMeta.self, from: data)
+    }
+
+    func deleteWorkoutMeta(for id: UUID) {
+        try? FileManager.default.removeItem(at: workoutMetaURL(for: id))
+    }
+
+    private func applyWorkoutMeta(_ meta: WorkoutExtendedMeta?, to record: inout RowingRecord) {
+        guard let meta else { return }
+        if record.splits == nil || record.splits?.isEmpty == true {
+            record.splits = meta.splits
+        }
+        if record.weather == nil {
+            record.weather = meta.weather
+        }
+        if record.tide == nil {
+            record.tide = meta.tide
+        }
+        if record.rpe == nil {
+            record.rpe = meta.rpe
+        }
+        if record.weightKg == nil {
+            record.weightKg = meta.weightKg
+        }
+    }
     
     init() {
         // Listen for store reload (iCloud toggle or initial load)
@@ -171,6 +267,7 @@ class RecordManager: ObservableObject {
                 guard var record = self.mapEntityToModel(entity) else { return nil }
                 // dataPoints と routePoints は詳細画面や共有時に遅延読み込みする (M9)
                 record.crewInfo = self.loadCrewInfo(for: record.id)
+                self.applyWorkoutMeta(self.loadWorkoutMeta(for: record.id), to: &record)
                 return record
             }
         } catch {
@@ -189,10 +286,11 @@ class RecordManager: ObservableObject {
         if resolved.routePoints == nil || resolved.routePoints?.isEmpty == true {
             resolved.routePoints = loadRoutePoints(for: record.id)
         }
+        applyWorkoutMeta(loadWorkoutMeta(for: record.id), to: &resolved)
         return resolved
     }
     
-    func addRecord(_ record: RowingRecord) {
+    func addRecord(_ record: RowingRecord, shouldUploadToTeam: Bool = true, syncToICloud: Bool = true) {
         guard PersistenceController.shared.isStoreLoaded else { return }
         
         // dataPointsはJSONファイルで保存
@@ -209,41 +307,107 @@ class RecordManager: ObservableObject {
         if let routePoints = record.routePoints, !routePoints.isEmpty {
             saveRoutePoints(routePoints, for: record.id)
         }
+
+        // workoutMeta (splits / weather / tide / rpe / weightKg) はJSONファイルで保存
+        if record.splits != nil || record.weather != nil || record.tide != nil || record.rpe != nil || record.weightKg != nil {
+            let meta = WorkoutExtendedMeta(
+                splits: record.splits,
+                weather: record.weather,
+                tide: record.tide,
+                rpe: record.rpe,
+                weightKg: record.weightKg
+            )
+            saveWorkoutMeta(meta, for: record.id)
+        }
         
         let entity = NSEntityDescription.insertNewObject(forEntityName: "RowingRecordEntity", into: context)
         mapModelToEntity(record, entity: entity)
         saveContext()
         fetchRecords()
         
-        // マネージャーの複数台セッション記録は選手への自動共有・個人成績混入を避けるため自動アップロード対象外にする (C1)
-        if record.managerSessionId == nil {
+        // マネージャーの複数台セッション記録および外部インポート記録は自動アップロード対象外にする (C-1, C-2)
+        if shouldUploadToTeam && record.managerSessionId == nil && !isExternalImport(recordID: record.id) {
             TeamRecordUploader.shared.uploadIfNeeded(record: record)
         }
         
         // iCloud Driveに.rowpilotファイルとしてアップロード（フルデータ）
-        let recordForCloud = resolvedRecord(record)
-        ICloudSyncManager.shared.upload(record: recordForCloud)
+        if syncToICloud {
+            let recordForCloud = resolvedRecord(record)
+            ICloudSyncManager.shared.upload(record: recordForCloud)
+        }
+    }
+
+    /// iCloud Driveからの自己バックアップ復元専用メソッド (C-1, M-6)
+    @discardableResult
+    func restoreFromICloud(_ sharedData: SharedWorkoutData) -> Bool {
+        guard PersistenceController.shared.isStoreLoaded else { return false }
+        let recordId = sharedData.record.id
+
+        // オフライン削除された記録はiCloudから復活させない (M-6)
+        if isDeletedTombstone(recordID: recordId) {
+            ICloudSyncManager.shared.delete(recordId: recordId)
+            return false
+        }
+
+        if records.contains(where: { $0.id == recordId }) || recordExists(id: recordId) {
+            var updatedAny = false
+            if let points = sharedData.dataPoints, !points.isEmpty,
+               !FileManager.default.fileExists(atPath: dataPointsURL(for: recordId).path) {
+                saveDataPoints(points, for: recordId)
+                updatedAny = true
+            }
+            if let crewInfo = sharedData.crewInfo,
+               !FileManager.default.fileExists(atPath: crewInfoURL(for: recordId).path) {
+                saveCrewInfo(crewInfo, for: recordId)
+                updatedAny = true
+            }
+            if let routePoints = sharedData.routePoints, !routePoints.isEmpty,
+               !FileManager.default.fileExists(atPath: routePointsURL(for: recordId).path) {
+                saveRoutePoints(routePoints, for: recordId)
+                updatedAny = true
+            }
+            let src = sharedData.record
+            if (src.splits != nil || src.weather != nil || src.tide != nil || src.rpe != nil || src.weightKg != nil),
+               !FileManager.default.fileExists(atPath: workoutMetaURL(for: recordId).path) {
+                saveWorkoutMeta(
+                    WorkoutExtendedMeta(splits: src.splits, weather: src.weather, tide: src.tide, rpe: src.rpe, weightKg: src.weightKg),
+                    for: recordId
+                )
+                updatedAny = true
+            }
+            if updatedAny {
+                fetchRecords()
+                return true
+            }
+            return false
+        }
+
+        var record = sharedData.record
+        record.dataPoints = sharedData.dataPoints
+        record.crewInfo = sharedData.crewInfo
+        record.routePoints = sharedData.routePoints
+        // managerSessionId / notes は改変せずそのまま復元し、チームへの再アップロードは抑止する (C-1)
+        addRecord(record, shouldUploadToTeam: false, syncToICloud: false)
+        return true
     }
     
     func deleteAllRecords() {
         guard PersistenceController.shared.isStoreLoaded else { return }
         
+        for record in records {
+            markRecordDeleted(recordID: record.id)
+        }
+        UserDefaults.standard.removeObject(forKey: externalImportIDsKey)
+        TeamRecordUploader.shared.clearAllPendingAndUploadedCaches()
+
         let fileManager = FileManager.default
         
         // 1. 各フォルダ配下の全JSONファイルを削除
-        if let files = try? fileManager.contentsOfDirectory(at: dataPointsDirectory, includingPropertiesForKeys: nil) {
-            for file in files {
-                try? fileManager.removeItem(at: file)
-            }
-        }
-        if let files = try? fileManager.contentsOfDirectory(at: crewInfoDirectory, includingPropertiesForKeys: nil) {
-            for file in files {
-                try? fileManager.removeItem(at: file)
-            }
-        }
-        if let files = try? fileManager.contentsOfDirectory(at: routePointsDirectory, includingPropertiesForKeys: nil) {
-            for file in files {
-                try? fileManager.removeItem(at: file)
+        for dir in [dataPointsDirectory, crewInfoDirectory, routePointsDirectory, workoutMetaDirectory] {
+            if let files = try? fileManager.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+                for file in files {
+                    try? fileManager.removeItem(at: file)
+                }
             }
         }
         
@@ -252,12 +416,19 @@ class RecordManager: ObservableObject {
             print("ICloudSyncManager: deleteAll result: \(success)")
         }
         
-        // 3. CoreDataからすべてのエンティティを削除
+        // 3. CoreDataからすべてのエンティティを削除しコンテキストへマージ
         let fetchRequest: NSFetchRequest<NSFetchRequestResult> = NSFetchRequest(entityName: "RowingRecordEntity")
         let deleteRequest = NSBatchDeleteRequest(fetchRequest: fetchRequest)
+        deleteRequest.resultType = .resultTypeObjectIDs
         
         do {
-            try context.execute(deleteRequest)
+            if let result = try context.execute(deleteRequest) as? NSBatchDeleteResult,
+               let objectIDs = result.result as? [NSManagedObjectID], !objectIDs.isEmpty {
+                NSManagedObjectContext.mergeChanges(
+                    fromRemoteContextSave: [NSDeletedObjectsKey: objectIDs],
+                    into: [context]
+                )
+            }
             context.reset()
             fetchRecords() // メモリ上のリストを空にリセット
             print("RecordManager: All records and JSON files deleted successfully.")
@@ -269,15 +440,22 @@ class RecordManager: ObservableObject {
     func deleteRecord(_ record: RowingRecord) {
         guard PersistenceController.shared.isStoreLoaded else { return }
         
+        let wasExternalImport = isExternalImport(recordID: record.id)
+        markRecordDeleted(recordID: record.id)
+        removeExternalImportFlag(recordID: record.id)
+
         // JSONファイルも削除
         deleteDataPoints(for: record.id)
         deleteCrewInfo(for: record.id)
         deleteRoutePoints(for: record.id)
+        deleteWorkoutMeta(for: record.id)
         
         // iCloud Driveからも削除
         ICloudSyncManager.shared.delete(recordId: record.id)
-        // Cloudflare D1 チーム記録からも削除
-        TeamRecordUploader.shared.deleteFromTeam(recordID: record.id)
+        // Cloudflare D1 チーム記録からも削除（外部インポート品以外）
+        if !wasExternalImport {
+            TeamRecordUploader.shared.deleteFromTeam(recordID: record.id)
+        }
         
         let request = NSFetchRequest<NSManagedObject>(entityName: "RowingRecordEntity")
         request.predicate = NSPredicate(format: "id == %@", record.id as CVarArg)
@@ -295,29 +473,48 @@ class RecordManager: ObservableObject {
     }
     
     func updateRecord(_ id: UUID, notes: String?, tags: [String]?, crewInfo: CrewInfo? = nil) {
+        updateRecord(id, notes: notes, tags: tags, crewInfo: crewInfo, rpe: nil, weightKg: nil, updateMetaFields: false)
+    }
+
+    func updateRecord(
+        _ id: UUID,
+        notes: String?,
+        tags: [String]?,
+        crewInfo: CrewInfo? = nil,
+        rpe: Int?,
+        weightKg: Double?,
+        updateMetaFields: Bool = true
+    ) {
         guard PersistenceController.shared.isStoreLoaded else { return }
-        
+
         let request = NSFetchRequest<NSManagedObject>(entityName: "RowingRecordEntity")
         request.predicate = NSPredicate(format: "id == %@", id as CVarArg)
-        
+
         do {
             let results = try context.fetch(request)
             if let entity = results.first {
                 entity.setValue(notes, forKey: "notes")
                 entity.setValue(tags, forKey: "tags")
                 saveContext()
-                
+
                 // crewInfoはJSONファイルで管理
                 if let crewInfo = crewInfo {
                     saveCrewInfo(crewInfo, for: id)
                 }
-                
+
+                if updateMetaFields {
+                    var meta = loadWorkoutMeta(for: id) ?? WorkoutExtendedMeta(splits: nil, weather: nil, tide: nil, rpe: nil, weightKg: nil)
+                    meta.rpe = rpe
+                    meta.weightKg = weightKg
+                    saveWorkoutMeta(meta, for: id)
+                }
+
                 fetchRecords()
                 if let updated = self.records.first(where: { $0.id == id }) {
                     let fullUpdated = resolvedRecord(updated)
                     ICloudSyncManager.shared.upload(record: fullUpdated)
-                    if fullUpdated.managerSessionId == nil {
-                        TeamRecordUploader.shared.uploadIfNeeded(record: fullUpdated)
+                    if fullUpdated.managerSessionId == nil && !isExternalImport(recordID: fullUpdated.id) {
+                        TeamRecordUploader.shared.syncUpdatedMetadata(record: fullUpdated)
                     }
                 }
             }
@@ -325,7 +522,7 @@ class RecordManager: ObservableObject {
             print("Failed to update record: \(error)")
         }
     }
-    
+
     /// crewInfoのみを更新する専用メソッド
     func updateCrewInfo(for id: UUID, crewInfo: CrewInfo?) {
         if let crewInfo = crewInfo {
@@ -337,8 +534,8 @@ class RecordManager: ObservableObject {
         if let updated = self.records.first(where: { $0.id == id }) {
             let fullUpdated = resolvedRecord(updated)
             ICloudSyncManager.shared.upload(record: fullUpdated)
-            if fullUpdated.managerSessionId == nil {
-                TeamRecordUploader.shared.uploadIfNeeded(record: fullUpdated)
+            if fullUpdated.managerSessionId == nil && !isExternalImport(recordID: fullUpdated.id) {
+                TeamRecordUploader.shared.syncUpdatedMetadata(record: fullUpdated)
             }
         }
     }
@@ -346,11 +543,19 @@ class RecordManager: ObservableObject {
     func clearAllRecords() {
         guard PersistenceController.shared.isStoreLoaded else { return }
         
+        TeamRecordUploader.shared.clearAllPendingAndUploadedCaches()
         let request = NSFetchRequest<NSFetchRequestResult>(entityName: "RowingRecordEntity")
         let deleteRequest = NSBatchDeleteRequest(fetchRequest: request)
+        deleteRequest.resultType = .resultTypeObjectIDs
         
         do {
-            try context.execute(deleteRequest)
+            if let result = try context.execute(deleteRequest) as? NSBatchDeleteResult,
+               let objectIDs = result.result as? [NSManagedObjectID], !objectIDs.isEmpty {
+                NSManagedObjectContext.mergeChanges(
+                    fromRemoteContextSave: [NSDeletedObjectsKey: objectIDs],
+                    into: [context]
+                )
+            }
             context.reset()
             fetchRecords()
         } catch {
@@ -404,7 +609,14 @@ class RecordManager: ObservableObject {
         let managerSessionId = entity.value(forKey: "managerSessionId") as? UUID
         let pm5SerialNumber = entity.value(forKey: "pm5SerialNumber") as? String
         let pm5CustomName = entity.value(forKey: "pm5CustomName") as? String
-        let averageWatt = entity.value(forKey: "averageWatt") as? Int
+        let rawWatt = entity.value(forKey: "averageWatt") as? Int
+        let averageWatt = (rawWatt ?? 0) > 0 ? rawWatt : nil
+        let rawCalories = entity.value(forKey: "calories") as? Int
+        let calories = (rawCalories ?? 0) > 0 ? rawCalories : nil
+        let rawAvgHR = entity.value(forKey: "averageHeartRate") as? Int
+        let averageHeartRate = (rawAvgHR ?? 0) > 0 ? rawAvgHR : nil
+        let rawMaxHR = entity.value(forKey: "maxHeartRate") as? Int
+        let maxHeartRate = (rawMaxHR ?? 0) > 0 ? rawMaxHR : nil
         // dataPointsはJSONファイルから取得 (fetchRecordsで別途ロード)
         
         return RowingRecord(
@@ -424,6 +636,9 @@ class RecordManager: ObservableObject {
             pm5SerialNumber: pm5SerialNumber,
             pm5CustomName: pm5CustomName,
             averageWatt: averageWatt,
+            calories: calories,
+            averageHeartRate: averageHeartRate,
+            maxHeartRate: maxHeartRate,
             dataPoints: nil // fetchRecordsでJSONファイルから注入
         )
     }
@@ -453,11 +668,10 @@ class RecordManager: ObservableObject {
         entity.setValue(model.managerSessionId, forKey: "managerSessionId")
         entity.setValue(model.pm5SerialNumber, forKey: "pm5SerialNumber")
         entity.setValue(model.pm5CustomName, forKey: "pm5CustomName")
-        if let watt = model.averageWatt {
-            entity.setValue(watt, forKey: "averageWatt")
-        } else {
-            entity.setValue(nil, forKey: "averageWatt")
-        }
+        entity.setValue(model.averageWatt ?? 0, forKey: "averageWatt")
+        entity.setValue(model.calories ?? 0, forKey: "calories")
+        entity.setValue(model.averageHeartRate ?? 0, forKey: "averageHeartRate")
+        entity.setValue(model.maxHeartRate ?? 0, forKey: "maxHeartRate")
         // dataPointsはCoreDataに保存しない（JSONファイルで管理）
         // entity.setValue(model.dataPoints, forKey: "dataPoints") -- 削除
     }

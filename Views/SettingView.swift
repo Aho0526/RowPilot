@@ -12,6 +12,8 @@ struct SettingView: View {
     @State private var showingDeleteAllAlert = false
     @State private var showingTargetEditAlert = false
     @State private var targetDistanceInput = ""
+    @State private var showingWeightEditAlert = false
+    @State private var weightInputText = ""
     @State private var showingICloudDeleteAlert = false
     @State private var showingICloudSyncAllAlert = false
     @ObservedObject private var iCloudSync = ICloudSyncManager.shared
@@ -25,6 +27,11 @@ struct SettingView: View {
     @State private var showingApprovalAlert = false
     @State private var showingPendingAlert = false
     @State private var isCheckingApproval = false
+    @State private var showingDeleteAccountAlert = false
+    @State private var isDeletingAccount = false
+    @State private var showingDeleteAccountResult = false
+    @State private var deleteAccountResultMessage = ""
+    @State private var deleteAccountSucceeded = false
     @AppStorage("lastKnownTeamRole") private var lastKnownTeamRole: String = ""
     @State private var profileSyncTask: Task<Void, Never>? = nil
     @State private var approvalTimer: Timer? = nil
@@ -64,6 +71,26 @@ struct SettingView: View {
                 } message: {
                     Text(isJA ? "新しい月間目標距離をキロメートル(km)単位で入力してください。" : "Please enter the new monthly target distance in kilometers (km).")
                 }
+                .alert(isJA ? "体重の設定" : "Body Weight", isPresented: $showingWeightEditAlert) {
+                    TextField(isJA ? "体重 (kg) 例: 68.5" : "Weight in kg (e.g. 68.5)", text: $weightInputText)
+                        .keyboardType(.decimalPad)
+                    Button(isJA ? "保存" : "Save") {
+                        let normalized = weightInputText.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespacesAndNewlines)
+                        if let kg = Double(normalized), (20.0...250.0).contains(kg) {
+                            settingsManager.settings.bodyWeightKg = kg
+                            syncBodyWeightToServer(kg)
+                        }
+                    }
+                    if settingsManager.settings.bodyWeightKg != nil {
+                        Button(isJA ? "未設定に戻す" : "Clear", role: .destructive) {
+                            settingsManager.settings.bodyWeightKg = nil
+                            syncBodyWeightToServer(nil)
+                        }
+                    }
+                    Button(isJA ? "キャンセル" : "Cancel", role: .cancel) {}
+                } message: {
+                    Text(isJA ? "Concept2 体重補正スコアおよび W/kg の算出に使用します。20〜250kg の範囲で入力してください。" : "Used for Concept2 weight-adjusted pace and W/kg calculations (20–250 kg).")
+                }
                 .alert("Delete All Workouts".localized, isPresented: $showingDeleteAllAlert) {
                     Button("Delete".localized, role: .destructive) {
                         app.recordManager.deleteAllRecords()
@@ -76,9 +103,7 @@ struct SettingView: View {
                     Button("すべて削除", role: .destructive) {
                         ICloudSyncManager.shared.deleteAllFromICloud { _ in }
                     }
-                    Button("キャンセル", role: .cancel) {
-                        settingsManager.settings.iCloudSyncEnabled = true
-                    }
+                    Button("キャンセル", role: .cancel) {}
                 } message: {
                     Text("iCloud上のRowPilotのデータをすべて削除しますか？\nこの操作は取り消せません。ローカルのデータには影響しません。")
                 }
@@ -101,10 +126,47 @@ struct SettingView: View {
         } message: {
             Text(isJA ? "チームへの参加が承認されました！" : "Your request to join the team has been approved!")
         }
-        .alert(isJA ? "承認待ち" : "Pending Approval", isPresented: $showingPendingAlert) {
+        .alert(isJA ? "承認状況" : "Approval Status", isPresented: $showingPendingAlert) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text(isJA ? "まだ申請が通っていません。管理者の承認をお待ちください。" : "Your request is still pending. Please wait for the admin's approval.")
+            if teamViewModel.myRole == nil {
+                Text(isJA ? "参加リクエストは承認されなかったか、取り消されました。" : "The join request was not approved or has been canceled.")
+            } else {
+                Text(isJA ? "まだ申請が通っていません。管理者の承認をお待ちください。" : "Your request is still pending. Please wait for the admin's approval.")
+            }
+        }
+        .alert(isJA ? "アカウント削除" : "Delete Account", isPresented: $showingDeleteAccountAlert) {
+            Button(isJA ? "削除する" : "Delete Account", role: .destructive) {
+                isDeletingAccount = true
+                Task {
+                    let result = await teamViewModel.deleteAccount()
+                    await MainActor.run {
+                        isDeletingAccount = false
+                        deleteAccountSucceeded = result.success
+                        if result.success {
+                            lastKnownTeamRole = ""
+                            deleteAccountResultMessage = isJA
+                                ? "サーバー上のアカウント情報とチーム記録を削除しました。"
+                                : "Your server account and team workout records have been deleted."
+                        } else {
+                            deleteAccountResultMessage = result.errorMessage ?? (isJA ? "アカウントの削除に失敗しました。" : "Failed to delete account.")
+                        }
+                        showingDeleteAccountResult = true
+                    }
+                }
+            }
+            Button("Cancel".localized, role: .cancel) {}
+        } message: {
+            Text(
+                isJA
+                    ? "サーバーに登録されたユーザー情報、チーム所属、チームにアップロード済みの記録をすべて削除します。端末ローカルのワークアウト記録は残ります。\n※チームのオーナーである場合は、先にチーム管理画面からチームを解散またはオーナー権限を移譲してください。"
+                    : "This permanently deletes your server profile, team memberships, and uploaded team workouts. Local records on this device remain.\nIf you are a team owner, disband the team or transfer ownership first."
+            )
+        }
+        .alert(deleteAccountSucceeded ? (isJA ? "削除完了" : "Account Deleted") : (isJA ? "削除できませんでした" : "Delete Failed"), isPresented: $showingDeleteAccountResult) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(deleteAccountResultMessage)
         }
         .task {
             await teamViewModel.fetchMyTeam()
@@ -156,7 +218,9 @@ struct SettingView: View {
                     displayName: trimmed,
                     email: nil,
                     isGhost: 0,
-                    entitlement: SubscriptionManager.shared.currentPlan.rawValue
+                    entitlement: SubscriptionManager.shared.ownPlan.rawValue,
+                    weightKg: settingsManager.settings.bodyWeightKg,
+                    includeWeight: settingsManager.settings.bodyWeightKg != nil
                 )
                 
                 await MainActor.run {
@@ -227,7 +291,24 @@ struct SettingView: View {
         approvalTimer?.invalidate()
         approvalTimer = nil
     }
-    
+
+    private func syncBodyWeightToServer(_ weightKg: Double?) {
+        let userID = SubscriptionManager.shared.myUserRecordId
+        guard !userID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let name = settingsManager.settings.sharingName.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            _ = await teamViewModel.createUser(
+                userID: userID,
+                displayName: name,
+                email: nil,
+                isGhost: 0,
+                entitlement: SubscriptionManager.shared.ownPlan.rawValue,
+                weightKg: weightKg,
+                includeWeight: true
+            )
+        }
+    }
+
     private func checkApprovalManually() {
         isCheckingApproval = true
         Task {
@@ -238,6 +319,10 @@ struct SettingView: View {
                     showingApprovalAlert = true
                     lastKnownTeamRole = role
                 } else {
+                    if teamViewModel.myRole == nil {
+                        lastKnownTeamRole = ""
+                        stopApprovalPolling()
+                    }
                     showingPendingAlert = true
                 }
             }
@@ -368,6 +453,32 @@ struct SettingView: View {
                         .font(.caption)
                         .foregroundColor(Theme.textSecondary)
 
+                    Divider()
+                        .background(Theme.textSecondary.opacity(0.3))
+
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(isJA ? "体重 (任意)" : "Body Weight (Optional)")
+                                .foregroundColor(Theme.textMain)
+                            Text(isJA ? "体重補正タイムや W/kg の計算に使用" : "Used for weight-adjusted score & W/kg")
+                                .font(.caption2)
+                                .foregroundColor(Theme.textSecondary)
+                        }
+                        Spacer()
+                        Button(action: {
+                            if let w = settingsManager.settings.bodyWeightKg {
+                                weightInputText = String(format: "%.1f", w)
+                            } else {
+                                weightInputText = ""
+                            }
+                            showingWeightEditAlert = true
+                        }) {
+                            Text(settingsManager.settings.bodyWeightKg.map { String(format: "%.1f kg", $0) } ?? (isJA ? "未設定" : "Not Set"))
+                                .foregroundColor(Theme.accent)
+                                .fontWeight(.semibold)
+                        }
+                    }
+
                     if let authErr = subManager.authErrorMessage, !authErr.isEmpty {
                         Divider().background(Theme.textSecondary.opacity(0.3))
                         HStack(alignment: .top, spacing: 8) {
@@ -390,18 +501,17 @@ struct SettingView: View {
             // 表示設定
             SettingsSection(title: "Display".localized, icon: "display") {
                 SettingsToggleRow(title: "Show Battery".localized, isOn: $settingsManager.settings.showBatteryStatus)
+                SettingsToggleRow(title: "Show Battery in Portrait".localized, isOn: $settingsManager.settings.showPortraitBatteryStatus)
                 SettingsToggleRow(title: "Show GPS Accuracy".localized, isOn: $settingsManager.settings.showGPSAccuracy)
                 SettingsToggleRow(title: "Show Help Buttons".localized, isOn: $settingsManager.settings.showHelpButtons)
                 
-                if UIDevice.current.userInterfaceIdiom != .pad {
-                    Divider().background(Theme.textSecondary.opacity(0.3))
-                    
-                    VStack(alignment: .leading, spacing: 6) {
-                        SettingsToggleRow(title: "Prevent Screen Dimming".localized, isOn: $settingsManager.settings.preventScreenDimming)
-                        Text("Screen Dimming Warning Hint".localized)
-                            .font(.caption)
-                            .foregroundColor(Theme.textSecondary)
-                    }
+                Divider().background(Theme.textSecondary.opacity(0.3))
+                
+                VStack(alignment: .leading, spacing: 6) {
+                    SettingsToggleRow(title: "Prevent Screen Dimming".localized, isOn: $settingsManager.settings.preventScreenDimming)
+                    Text("Screen Dimming Warning Hint".localized)
+                        .font(.caption)
+                        .foregroundColor(Theme.textSecondary)
                 }
                 
                 Divider().background(Theme.textSecondary.opacity(0.3))
@@ -444,23 +554,6 @@ struct SettingView: View {
             if currentPlan.hasMultiPM5Control {
                 SettingsSection(title: currentPlan.pm5FeatureTitle, icon: "person.3.sequence.fill") {
                     SettingsToggleRow(title: "Save 0-Record PM5s".localized, isOn: $settingsManager.settings.saveZeroRecordPM5s)
-                }
-            }
-            
-            // チーム管理リンク（個人プランでTeam以上を契約している場合）
-            if subManager.ownPlan.hasTeamFeature {
-                SettingsSection(title: "Team Management".localized, icon: "person.3.fill") {
-                    Divider().background(Theme.textSecondary.opacity(0.3))
-                    NavigationLink(destination: CloudflareTeamListView()) {
-                        HStack {
-                            Text("Manage Teammates".localized)
-                                .foregroundColor(Theme.textMain)
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption)
-                                .foregroundColor(Theme.textSecondary)
-                        }
-                    }
                 }
             }
             
@@ -508,7 +601,7 @@ struct SettingView: View {
                         Divider().background(Theme.textSecondary.opacity(0.2))
                         
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(localizationManager.language == .japanese ? "1分おきにチームの承認が通ったか確認します。" : "Checking for team approval periodically.")
+                            Text(localizationManager.language == .japanese ? "30秒おきにチームの承認が通ったか確認します。" : "Checking for team approval every 30 seconds.")
                                 .font(.caption)
                                 .foregroundColor(Theme.textSecondary)
                             Text(localizationManager.language == .japanese ? "チームに承認された場合、自動で参加します。" : "You will automatically join the team once approved.")
@@ -519,29 +612,29 @@ struct SettingView: View {
                 }
             }
             
-            // ─── チーム機能セクション ───
-            if teamViewModel.myTeam != nil && teamViewModel.myRole != "pending" {
-                SettingsSection(title: "チーム管理".localized, icon: "person.3.fill") {
-                    if !subManager.ownPlan.hasTeamFeature {
-                        NavigationLink(destination: CloudflareTeamListView()) {
-                            HStack {
-                                Text("チームを見る".localized)
-                                    .foregroundColor(Theme.textMain)
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.caption)
-                                    .foregroundColor(Theme.textSecondary)
-                            }
+            // ─── チーム管理セクション（L-1 重複整理済）───
+            if subManager.ownPlan.hasTeamFeature || (teamViewModel.myTeam != nil && teamViewModel.myRole != "pending") {
+                SettingsSection(title: "Team Management".localized, icon: "person.3.fill") {
+                    NavigationLink(destination: CloudflareTeamListView()) {
+                        HStack {
+                            Text(subManager.ownPlan.hasTeamFeature ? "Manage Teammates".localized : "チームを見る".localized)
+                                .foregroundColor(Theme.textMain)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundColor(Theme.textSecondary)
                         }
-                        Divider().background(Theme.textSecondary.opacity(0.3))
                     }
-                    SettingsToggleRow(
-                        title: "チームへ自動で記録をアップロードする",
-                        isOn: $settingsManager.settings.autoUploadToTeam
-                    )
-                    Text("オンにすると、ワークアウト保存時に所属しているチームに自動で記録が共有されます。".localized)
-                        .font(.caption)
-                        .foregroundColor(Theme.textSecondary)
+                    if teamViewModel.myTeam != nil && teamViewModel.myRole != "pending" {
+                        Divider().background(Theme.textSecondary.opacity(0.3))
+                        SettingsToggleRow(
+                            title: "チームへ自動で記録をアップロードする",
+                            isOn: $settingsManager.settings.autoUploadToTeam
+                        )
+                        Text("オンにすると、ワークアウト保存時に所属しているチームに自動で記録が共有されます。".localized)
+                            .font(.caption)
+                            .foregroundColor(Theme.textSecondary)
+                    }
                 }
             }
             
@@ -609,16 +702,7 @@ struct SettingView: View {
             // データ同期
              SettingsSection(title: "Data Sync".localized, icon: "icloud.fill") {
                  VStack(alignment: .leading, spacing: 10) {
-                     Toggle("記録を自動でiCloudに同期", isOn: Binding(
-                         get: { settingsManager.settings.iCloudSyncEnabled },
-                         set: { newValue in
-                             if !newValue {
-                                 // OFFにする際に確認アラート
-                                 showingICloudDeleteAlert = true
-                             }
-                             settingsManager.settings.iCloudSyncEnabled = newValue
-                         }
-                     ))
+                     Toggle("記録を自動でiCloudに同期", isOn: $settingsManager.settings.iCloudSyncEnabled)
                      .foregroundColor(Theme.textMain)
                      .tint(Theme.accent)
                      
@@ -692,14 +776,27 @@ struct SettingView: View {
                  }
              }
              
-             // 利用規約 (目立ちやすいようにセクション化)
-             SettingsSection(title: "Terms of Service".localized, icon: "doc.text.fill") {
+             // 利用規約・プライバシーポリシー
+             SettingsSection(title: "Terms & Privacy".localized, icon: "doc.text.fill") {
                  NavigationLink(destination: TermsView()) {
                      HStack {
                          Text("Terms of Service".localized)
                              .foregroundColor(Theme.textMain)
                          Spacer()
                          Image(systemName: "chevron.right")
+                             .font(.caption)
+                             .foregroundColor(Theme.textSecondary)
+                     }
+                 }
+
+                 Divider().background(Theme.textSecondary.opacity(0.3))
+
+                 Link(destination: localizationManager.language.webPrivacyPolicyURL) {
+                     HStack {
+                         Text("Privacy Policy".localized)
+                             .foregroundColor(Theme.textMain)
+                         Spacer()
+                         Image(systemName: "arrow.up.right.square")
                              .font(.caption)
                              .foregroundColor(Theme.textSecondary)
                      }
@@ -729,6 +826,24 @@ struct SettingView: View {
                     .background(Theme.cardBackground)
                     .cornerRadius(12)
             }
+
+            // サーバーアカウント削除 (App Store Guideline 5.1.1(v))
+            Button(action: {
+                showingDeleteAccountAlert = true
+            }) {
+                HStack(spacing: 8) {
+                    if isDeletingAccount {
+                        ProgressView().tint(.red)
+                    }
+                    Text(isJA ? "サーバーアカウントと共有データを削除" : "Delete Account & Server Data")
+                }
+                .foregroundColor(.red)
+                .frame(maxWidth: .infinity)
+                .padding()
+                .background(Theme.cardBackground)
+                .cornerRadius(12)
+            }
+            .disabled(isDeletingAccount)
             
             // 開発者モードセクション（有効時のみ表示）
             if devMode.isEnabled {
@@ -747,8 +862,8 @@ struct SettingView: View {
                 }
                 // バージョン行: 5回タップで開発者モードトグル
                 VStack(spacing: 2) {
-                    Text("TestFlight Version 1.0.1(Build 3)")
-                    Text("Build from August 5")
+                    Text("Launch Version 1.0.1 (Build 3)")
+                    Text("Build in Nov 15")
                     if devMode.isEnabled {
                         HStack(spacing: 4) {
                             Image(systemName: "hammer.fill")
